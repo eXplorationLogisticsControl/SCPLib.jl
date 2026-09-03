@@ -14,7 +14,7 @@ abstract type AbstractLinearizationCache end
 abstract type TrustRegionAlgorithm <: SCPAlgorithm end
 
 include("utils.jl")
-include("dynamics.jl")
+include("dynamics/dynamics.jl")
 
 include("linearization.jl")
 include("continuous_problem.jl")
