@@ -2,6 +2,7 @@ module SCPLib
 
 using JuMP
 using LinearAlgebra
+using DiffResults
 using ForwardDiff
 using OrdinaryDiffEq
 using Printf
@@ -15,6 +16,7 @@ abstract type TrustRegionAlgorithm <: SCPAlgorithm end
 
 include("utils.jl")
 include("dynamics/dynamics.jl")
+include("dynamics/stm_utils.jl")
 
 include("linearization.jl")
 include("continuous_problem.jl")

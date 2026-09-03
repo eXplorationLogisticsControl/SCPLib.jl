@@ -75,3 +75,7 @@ end
 @testset "Repeated solve" begin
     include("test_repeated_solve.jl")
 end
+
+@testset "STM" begin
+    include("test_stm_utils.jl")
+end
