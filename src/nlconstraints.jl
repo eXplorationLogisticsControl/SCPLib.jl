@@ -138,3 +138,22 @@ function set_linearized_constraints!(
     end
     return g_dynamics_ref, g_ref, h_ref
 end
+
+
+"""
+Evaluate the nonlinear dynamics residual with the propagation path configured on `prob`.
+
+Algorithms use this for candidate merit evaluation so that custom propagators and
+forward-backward shooting stay consistent with the linearized constraints.
+"""
+function get_dynamics_trajectory(prob::OptimalControlProblem, x, u)
+    if hasproperty(prob, :fun_get_trajectory) && !isnothing(prob.fun_get_trajectory)
+        return prob.fun_get_trajectory(prob, x, u)
+    elseif prob.shooting_method == :multiple
+        return get_trajectory(prob, x, u)
+    elseif prob isa ContinuousProblem && prob.shooting_method == :forwardbackward
+        return get_trajectory_forwardbackward(prob, x, u)
+    else
+        error("$(typeof(prob)) does not support shooting method $(prob.shooting_method)")
+    end
+end

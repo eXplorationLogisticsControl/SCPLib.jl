@@ -25,9 +25,11 @@ multiplier/penalty/δ updates, and the trust-region update logic.
   - The warm-start tests (`test_scvxstar_warmstart`, `test_scvx_warmstart`) start at the
     optimum, so every step is rejected and the crash path never runs. Make them start away
     from the optimum.
-- [ ] **SCvx, FixedTRW and ProxLinear ignore `fun_get_trajectory` and `shooting_method`
-  (M7).** `src/algorithms/scvx.jl:362`, `src/algorithms/fixedtrw.jl:207` and
-  `src/algorithms/proxlinear.jl:291` always call the multiple-shooting `get_trajectory`.
+- [x] **SCvx, FixedTRW and ProxLinear ignore `fun_get_trajectory` and `shooting_method`
+  (M7).** Fixed: candidate merit evaluation now goes through `get_dynamics_trajectory`,
+  which respects custom propagators and forward-backward shooting. Regression coverage in
+  `test/test_scvxstar_forwardbackward.jl` runs SCvx, ProxLinear and FixedTRW through a
+  counted forward-backward custom trajectory callback.
   - With a custom propagator, the reference merit uses the user's propagation but the
     candidate merit uses the default one, so the ratio test compares unlike quantities.
   - SCvx with `:forwardbackward` → `BoundsError [1:1, 3]`.
