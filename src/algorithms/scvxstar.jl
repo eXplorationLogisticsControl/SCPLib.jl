@@ -204,7 +204,7 @@ mutable struct SCvxStarSolution <: SCPSolution
 
     function SCvxStarSolution(prob::OptimalControlProblem, Nu::Int)
         status = :Solving
-        x = zeros(prob.nx, prob.N)
+        x = zeros(prob.nx, size(prob.model[:x], 2))
         u = initial_control_matrix(prob, Nu)
         
         info = Dict(
@@ -238,17 +238,7 @@ end
 
 function tune_initial_penalty_weight!(algo::SCvxStar, prob::OptimalControlProblem, x_ref, u_ref, J_expected::Real = 1.0, K_w::Real = 10.0)
     # evaluate nonlinear constraints
-    if isnothing(prob.fun_get_trajectory)
-        if prob.shooting_method == :multiple
-            _, g_dynamics = get_trajectory(prob, x_ref, u_ref)
-        elseif prob.shooting_method == :forwardbackward
-            _, g_dynamics = get_trajectory_forwardbackward(prob, x_ref, u_ref)
-        else
-            @error "Invalid shooting method: $(prob.shooting_method)"
-        end
-    else
-        _, g_dynamics = prob.fun_get_trajectory(prob, x_ref, u_ref)
-    end
+    _, g_dynamics = get_dynamics_trajectory(prob, x_ref, u_ref)
     g_noncvx = prob.ng > 0 ? prob.g_noncvx(prob.lincache, x_ref, u_ref) : nothing
     h_noncvx = prob.nh > 0 ? max.(prob.h_noncvx(prob.lincache, x_ref, u_ref), 0) : nothing
     χ = norm(g_dynamics,Inf)
@@ -414,9 +404,6 @@ function solve!(
 
     # initialize solution object
     solution = SCvxStarSolution(prob, size(u_ref,2))
-    if prob.shooting_method == :forwardbackward
-        solution.x = zeros(prob.nx, 2)      # overwrite shape of solution
-    end
 
     # print initial information
     header = "\nIter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |    r_i    |     w     |  acpt. |"
@@ -506,17 +493,7 @@ function solve!(
         _ζ = prob.nh > 0 ? value.(prob.model[:ζ]) : nothing
 
         # evaluate nonlinear constraints
-        if isnothing(prob.fun_get_trajectory)
-            if prob.shooting_method == :multiple
-                _, g_dynamics = get_trajectory(prob, _x, _u)
-            elseif prob.shooting_method == :forwardbackward
-                _, g_dynamics = get_trajectory_forwardbackward(prob, _x, _u)
-            else
-                @error "Invalid shooting method: $(prob.shooting_method)"
-            end
-        else
-            _, g_dynamics = prob.fun_get_trajectory(prob, _x, _u)
-        end
+        _, g_dynamics = get_dynamics_trajectory(prob, _x, _u)
         g_noncvx = prob.ng > 0 ? prob.g_noncvx(prob.lincache, _x, _u) : nothing
         h_raw = prob.nh > 0 ? prob.h_noncvx(prob.lincache, _x, _u) : nothing   # raw h, for the μ update
         h_noncvx = prob.nh > 0 ? max.(h_raw, 0) : nothing                     # h⁺, for J and χ

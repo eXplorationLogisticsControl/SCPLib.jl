@@ -152,7 +152,7 @@ mutable struct ProxLinearSolution <: SCPSolution
 
     function ProxLinearSolution(prob::OptimalControlProblem, Nu::Int)
         status = :Solving
-        x = zeros(prob.nx, prob.N)
+        x = zeros(prob.nx, size(prob.model[:x], 2))
         u = initial_control_matrix(prob, Nu)
         
         info = Dict(
@@ -299,7 +299,7 @@ function solve!(
         ΔJ = J0 - J0_ref
 
         # evaluate nonlinear constraints
-        _, g_dynamics = get_trajectory(prob, _x, _u)
+        _, g_dynamics = get_dynamics_trajectory(prob, _x, _u)
         g_noncvx = prob.ng > 0 ? prob.g_noncvx(prob.lincache, _x, _u) : nothing
         h_noncvx = prob.nh > 0 ? max.(prob.h_noncvx(prob.lincache, _x, _u), 0) : nothing
 

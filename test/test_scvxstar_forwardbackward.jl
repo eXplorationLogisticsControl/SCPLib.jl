@@ -19,7 +19,12 @@ seed = 1234
 Random.seed!(seed)
 
 
-function make_forwardbackward_scalar_problem(; ng::Int = 0, g_noncvx = nothing, ∇g_noncvx = nothing)
+function make_forwardbackward_scalar_problem(;
+    ng::Int = 0,
+    g_noncvx = nothing,
+    ∇g_noncvx = nothing,
+    fun_get_trajectory = nothing,
+)
     nx = 1
     nu = 1
     N = 3
@@ -52,6 +57,7 @@ function make_forwardbackward_scalar_problem(; ng::Int = 0, g_noncvx = nothing, 
         ng = ng,
         g_noncvx = g_noncvx,
         ∇g_noncvx = ∇g_noncvx,
+        fun_get_trajectory = fun_get_trajectory,
     )
     return prob, x_ref, u_ref
 end
@@ -127,6 +133,49 @@ function test_forwardbackward_nonconvex_gradient_accepts_cache_argument()
     @test g_ref == [0.0]
     @test h_ref === nothing
     @test prob.lincache.∇g == [0.0 1.0 1.0 1.0]
+end
+
+
+function test_forwardbackward_algorithms_use_configured_trajectory()
+    algorithms = [
+        ("SCvx", () -> SCPLib.SCvx(1, 3; w = 100.0, Δ0 = 5.0)),
+        ("ProxLinear", () -> SCPLib.ProxLinear(100.0, 1.0)),
+        ("FixedTRW", () -> SCPLib.FixedTRWSCP(1, 3, 5.0, 100.0)),
+    ]
+
+    for (name, make_algo) in algorithms
+        @testset "$name" begin
+            calls = Ref(0)
+            function counted_trajectory(prob, x, u)
+                calls[] += 1
+                return SCPLib.get_trajectory_forwardbackward(prob, x, u)
+            end
+
+            prob, x_ref, u_ref = make_forwardbackward_scalar_problem(
+                fun_get_trajectory = counted_trajectory,
+            )
+            set_silent(prob.model)
+            @constraint(prob.model, prob.model[:x][1, 1] == 0.0)
+            @constraint(prob.model, prob.model[:x][1, end] == 1.0)
+            @constraint(prob.model, [k in 1:prob.N-1], prob.model[:u][1, k] <= 10.0)
+            @constraint(prob.model, [k in 1:prob.N-1], prob.model[:u][1, k] >= -10.0)
+
+            solution = SCPLib.solve!(
+                make_algo(),
+                prob,
+                copy(x_ref),
+                copy(u_ref);
+                maxiter = 1,
+                verbosity = 0,
+                tol_opt = -1.0,
+            )
+
+            @test calls[] > 0
+            @test size(solution.x) == size(x_ref)
+            @test all(isfinite, solution.x)
+            @test all(isfinite, solution.u)
+        end
+    end
 end
 
 
@@ -327,4 +376,5 @@ test_forwardbackward_penalty_tuning_uses_forwardbackward_trajectory()
 test_forwardbackward_nonconvex_constraints_use_endpoint_state_shape()
 test_forwardbackward_initial_state_jacobian_sign()
 test_forwardbackward_nonconvex_gradient_accepts_cache_argument()
+test_forwardbackward_algorithms_use_configured_trajectory()
 test_scvxstar_forwardbackward(verbosity = verbosity)
