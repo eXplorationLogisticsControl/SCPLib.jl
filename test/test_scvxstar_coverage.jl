@@ -124,9 +124,7 @@ function test_scvxstar_tune_invalid_shooting_method()
     algo = SCPLib.SCvxStar(1, 3; w0 = nothing)
     prob.shooting_method = :bogus
 
-    @test_logs (:error,) match_mode=:any begin
-        @test_throws UndefVarError SCPLib.tune_initial_penalty_weight!(algo, prob, x_ref, u_ref)
-    end
+    @test_throws ErrorException SCPLib.tune_initial_penalty_weight!(algo, prob, x_ref, u_ref)
 end
 
 
@@ -136,10 +134,8 @@ function test_scvxstar_invalid_shooting_method_solve()
     algo = SCPLib.SCvxStar(1, 3; w0 = 10.0, Δ0 = 5.0)
     prob.shooting_method = :bogus
 
-    @test_logs (:error,) match_mode=:any begin
-        @test_throws UndefVarError SCPLib.solve!(algo, prob, x_ref, u_ref;
-            maxiter = 1, verbosity = 0)
-    end
+    @test_throws ErrorException SCPLib.solve!(algo, prob, x_ref, u_ref;
+        maxiter = 1, verbosity = 0)
 end
 
 
