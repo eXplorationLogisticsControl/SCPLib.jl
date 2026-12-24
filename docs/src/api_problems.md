@@ -53,7 +53,7 @@ Pages   = [
 Modules = [SCPLib]
 Order   = [:function, :type, :struct]
 Pages   = [
-  "dynamics.jl",
+  "src/dynamics.jl",
 ]
 ```
 
