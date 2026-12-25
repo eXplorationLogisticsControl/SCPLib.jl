@@ -78,4 +78,5 @@ end
 
 @testset "STM" begin
     include("test_stm_utils.jl")
+    include("test_stt.jl")
 end

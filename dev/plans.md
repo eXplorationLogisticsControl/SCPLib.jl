@@ -11,6 +11,7 @@
   - `Add ForwardDiff-through-ODE STM utilities (naive & slow)`: `get_stm_x_adode`,
     `get_stm_u_adode`, `get_stm_adode` in `src/dynamics/stm_utils.jl`, tests, `DiffResults` dep.
   - Step 0 (below): unused tuple cache methods removed; `get_stt_adode` oracle added.
+  - Step 1 (below): STT variational equations (`src/dynamics/stt.jl`, `test/test_stt.jl`).
 - `TrustRegions` (on `main`) has an unused `:StateDependent` tag; steps 3–4 will take it over.
 
 ---
@@ -109,7 +110,7 @@ i.e. on every relinearization.
 - Add `get_stt_adode` (nested ForwardDiff through the solve) in `stm_utils.jl` as a **test
   oracle** for the STT. Test it against the first-order helper and central differences of `Φ`.
 
-**1. STT variational equations (`src/dynamics/stt.jl`)**
+**1. STT variational equations (`src/dynamics/stt.jl`)** ✅
 - `get_continuous_stt_eom(eom, nx, nu)` returns `eom_stt!(dy, y, p, t)` with
   `y = [x; vec(Φ); vec(Ψ)]`, `Φ` (`nx×n`), `Ψ` (`nx×n×n`), `p = (; params, u)`. It supports
   in-place `eom!(dx, x, p, t)` and out-of-place `eom(x, p, t)`. With `y_aug = [x; u]` and `u' = 0`:
@@ -124,6 +125,16 @@ i.e. on every relinearization.
 - Tests compare the equations against the `get_stt_adode` oracle and the existing STM path. The
   test dynamics have the control inside `cos` plus a time-dilation control, so the `f_xu`, `f_uu`
   and σ-cross blocks of `F_yy` are all non-zero.
+- Measured warm cost (CR3BP with `nx=6, nu=3`, so 546 entries vs 60 for the STM; Vern7; one segment):
+
+  | Tolerance | Segment | STT | STM |
+  |---|---|---|---|
+  | 1e-12 | 0.5 TU | 9.3 ms, 33 steps | 0.63 ms, 24 steps |
+  | 1e-8 | 0.5 TU | 2.5 ms, 12 steps | 0.13 ms, 9 steps |
+
+  That is roughly 15–20× per segment, and the Ψ block adds steps. This supports choice 7: run Ψ
+  in a separate pass with looser tolerances. The F_yy evaluation (nested duals) dominates; a
+  hand-written or symmetric-only Hessian is the obvious optimisation.
 
 **2. Linearization cache and the Ψ pass (`src/linearization.jl`, `src/continuous_problem.jl`, `src/nlconstraints.jl`)**
 - `MultipleShootingCache`: add `ν::Union{Nothing,Matrix{Float64}}` (`(nx+nu) × (N-1)`).

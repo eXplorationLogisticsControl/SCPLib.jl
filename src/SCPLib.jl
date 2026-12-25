@@ -17,6 +17,7 @@ abstract type TrustRegionAlgorithm <: SCPAlgorithm end
 include("utils.jl")
 include("dynamics/dynamics.jl")
 include("dynamics/stm_utils.jl")
+include("dynamics/stt.jl")
 
 include("linearization.jl")
 include("continuous_problem.jl")
