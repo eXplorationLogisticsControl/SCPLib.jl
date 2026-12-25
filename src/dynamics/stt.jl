@@ -19,8 +19,9 @@ Initial STT augmented state `[x0; vec(Φ0); vec(Ψ0)]` with `Φ0 = [I 0]` (`nx �
 function init_continuous_stt_state(x0::AbstractVector, nx::Int, nu::Int)
     @assert length(x0) == nx "Length of x0 must be nx"
     n = nx + nu
-    Φ0 = [Matrix{Float64}(I, nx, nx) zeros(nx, nu)]
-    return [x0; vec(Φ0); zeros(nx * n * n)]
+    T = float(eltype(x0))
+    Φ0 = [Matrix{T}(I, nx, nx) zeros(T, nx, nu)]
+    return [T.(x0); vec(Φ0); zeros(T, nx * n * n)]
 end
 
 
@@ -43,34 +44,36 @@ end
 
 
 """
-    get_continuous_stt_eom(eom, nx, nu)
+    get_continuous_stt_eom(eom, nx, nu; inplace = nothing)
 
 Get the STT variational equations as an in-place function `eom_stt!(dy, y, p, t)`, where
 `p = (; params, u)` and `y = [x; vec(Φ); vec(Ψ)]` (see `init_continuous_stt_state`).
 `eom` is either in-place, `eom!(dx, x, p, t)`, or out-of-place, `eom(x, p, t)`; it must accept
-ForwardDiff dual numbers (nested) in `x` and `p.u`.
+ForwardDiff dual numbers (nested) in `x` and `p.u`. The form is detected from the number of
+positional arguments (`SciMLBase.isinplace(eom, 4)`) unless `inplace` is given; pass it for an
+out-of-place `eom` that also has a 4-argument method (e.g. an optional positional argument).
 
 With `y_aug = [x; u]`, `u' = 0`, `F(y_aug) = f(x, u)`, `F_y = [f_x f_u]` and `Φ_y = [Φ; 0 I]`:
 
     Φ'        = F_y Φ_y
     Ψ'[i,a,b] = Σ_α f_x[i,α] Ψ[α,a,b] + Σ_{α,β} F_yy[i,α,β] Φ_y[α,a] Φ_y[β,b]
 
-`F_y` and `F_yy` are obtained with ForwardDiff (Jacobian of the Jacobian). Integrating from
-`init_continuous_stt_state(x0, nx, nu)` over a segment with constant `u` gives the
-sensitivities of the segment end state with respect to `z = [x0; u]`.
+`f`, `F_y` and `F_yy` are obtained from one nested ForwardDiff pass (Jacobian of the Jacobian).
+Integrating from `init_continuous_stt_state(x0, nx, nu)` over a segment with constant `u` gives
+the sensitivities of the segment end state with respect to `z = [x0; u]`.
 
 The augmented state has `stt_state_length(nx, nu)` entries.
 """
-function get_continuous_stt_eom(eom::Function, nx::Int, nu::Int)
+function get_continuous_stt_eom(eom, nx::Int, nu::Int; inplace::Union{Bool,Nothing} = nothing)
     n = nx + nu
-    inplace = SciMLBase.isinplace(eom, 4)
+    _inplace = isnothing(inplace) ? SciMLBase.isinplace(eom, 4) : inplace
 
     # dynamics as a function of y_aug = [x; u]; the output eltype follows y_aug (nested duals)
     _f = function (y_aug, params, t)
         x = y_aug[1:nx]
         p = dynamics_input(params, y_aug[nx+1:n])
-        if inplace
-            dx = similar(y_aug, nx)
+        if _inplace
+            dx = zeros(eltype(y_aug), nx)
             eom(dx, x, p, t)
             return dx
         else
@@ -86,22 +89,32 @@ function get_continuous_stt_eom(eom::Function, nx::Int, nu::Int)
         y_aug[1:nx] .= view(y, 1:nx)
         y_aug[nx+1:n] .= p.u
 
+        # inner pass returns [f; vec(F_y)], so the outer Jacobian gives f, F_y and F_yy at once
         f = z -> _f(z, params, t)
-        jac = z -> ForwardDiff.jacobian(f, z)
-        F_y = jac(y_aug)                                                    # nx × n
-        F_yy = reshape(ForwardDiff.jacobian(z -> vec(jac(z)), y_aug), nx, n, n)   # [i, α, β]
+        # (local names inside closures must not coincide with this function's locals, or Julia
+        # captures and overwrites them)
+        f_and_jac = function (z)
+            inner = DiffResults.JacobianResult(zeros(eltype(z), nx), z)
+            ForwardDiff.jacobian!(inner, f, z)
+            return [DiffResults.value(inner); vec(DiffResults.jacobian(inner))]
+        end
+        res = DiffResults.JacobianResult(zeros(T, nx + nx * n), y_aug)
+        ForwardDiff.jacobian!(res, f_and_jac, y_aug)
+        val = DiffResults.value(res)
+        F_y = reshape(view(val, nx+1:nx+nx*n), nx, n)                                  # nx × n
+        F_yy = reshape(view(DiffResults.jacobian(res), nx+1:nx+nx*n, :), nx, n, n)     # [i, α, β]
 
         Φ = reshape(view(y, nx+1:nx+nx*n), nx, n)
         Ψ = reshape(view(y, nx+nx*n+1:nx+nx*n+nx*n^2), nx, n, n)
-        Φ_y = [Φ; zeros(T, nu, nx) Matrix{T}(I, nu, nu)]                   # n × n
+        Φ_y = [Φ; zeros(T, nu, nx) Matrix{T}(I, nu, nu)]                               # n × n
 
         dΦ = F_y * Φ_y
-        dΨ = reshape(F_y[:, 1:nx] * reshape(Ψ, nx, n * n), nx, n, n)       # u-rows of Ψ_y are zero
+        dΨ = reshape(view(F_y, :, 1:nx) * reshape(Ψ, nx, n * n), nx, n, n)             # u-rows of Ψ_y are zero
         for i in 1:nx
-            dΨ[i, :, :] .+= Φ_y' * F_yy[i, :, :] * Φ_y
+            @views dΨ[i, :, :] .+= Φ_y' * F_yy[i, :, :] * Φ_y
         end
 
-        dy[1:nx] .= f(y_aug)
+        dy[1:nx] .= view(val, 1:nx)
         dy[nx+1:nx+nx*n] .= vec(dΦ)
         dy[nx+nx*n+1:nx+nx*n+nx*n^2] .= vec(dΨ)
         return

@@ -162,7 +162,53 @@ function test_stt_matches_stm_layout()
 end
 
 
+function test_stt_time_dependent_nu0_threads()
+    # time-dependent dynamics: t must reach eom (oracle uses the same eom)
+    eom_td! = function (dx, x, pu, t)
+        dx[1] = x[2]
+        dx[2] = -sin(x[1]) * (1 + 0.3 * cos(2t)) + pu.u[1] * x[1]
+        return
+    end
+    phys = PendulumParams_stt(1.0)
+    x0, u0 = [0.3, -0.2], [0.7]
+    tspan = (0.2, 1.1)
+    ode_kwargs = (; reltol = 1e-12, abstol = 1e-12)
+    x, Φ, Ψ = propagate_stt(eom_td!, x0, u0, phys, tspan; ode_kwargs...)
+    xo, Φo, Ψo = SCPLib.get_stt_adode(eom_td!, x0, u0, tspan, SCPLib.dynamics_input(phys, u0), Vern7(); ode_kwargs...)
+    @test x ≈ xo atol=1e-11
+    @test Φ ≈ Φo atol=1e-9
+    @test Ψ ≈ Ψo atol=1e-8
+
+    # nu = 0: Φ = Φ_A and Ψ is the pure state tensor
+    eom_nu0! = function (dx, x, pu, t)
+        dx[1] = x[2]
+        dx[2] = -sin(x[1])
+        return
+    end
+    x0_, Φ0_, Ψ0_ = propagate_stt(eom_nu0!, x0, Float64[], phys, (0.0, 1.0); ode_kwargs...)
+    eom_aug! = SCPLib.get_continuous_augmented_eom(eom_nu0!, phys, 2, 0)
+    sol = solve(ODEProblem(eom_aug!, SCPLib.init_continuous_dynamics_xaug(x0, 2, 0), (0.0, 1.0),
+                           SCPLib.dynamics_input(phys, Float64[])), Vern7(); ode_kwargs...)
+    @test size(Φ0_) == (2, 2) && size(Ψ0_) == (2, 2, 2)
+    @test Φ0_ ≈ reshape(sol.u[end][3:6], 2, 2) atol=1e-9
+    @test norm(Ψ0_) > 1e-3
+
+    # threaded ensemble gives the same result as serial (no shared state in eom_stt!)
+    nx, nu = 2, 3
+    eom_stt! = SCPLib.get_continuous_stt_eom(pendulum_stt!, nx, nu)
+    controls = [[0.1i, 1.0 + 0.05i, 0.5] for i in 1:16]
+    base = ODEProblem(eom_stt!, SCPLib.init_continuous_stt_state(x0, nx, nu), (0.0, 0.8),
+                      SCPLib.dynamics_input(phys, controls[1]))
+    prob_func = (prob, i, repeat) -> remake(prob, p = SCPLib.dynamics_input(phys, controls[i]))
+    ens = EnsembleProblem(base, prob_func = prob_func)
+    sols_serial = solve(ens, Vern7(), EnsembleSerial(); trajectories = length(controls), ode_kwargs...)
+    sols_thread = solve(ens, Vern7(), EnsembleThreads(); trajectories = length(controls), ode_kwargs...)
+    @test all(sols_serial[i].u[end] == sols_thread[i].u[end] for i in eachindex(controls))
+end
+
+
 test_stt_state_layout()
 test_stt_pendulum_vs_oracle(; verbosity = verbosity)
 test_stt_cr3bp_vs_oracle(; verbosity = verbosity)
 test_stt_matches_stm_layout()
+test_stt_time_dependent_nu0_threads()

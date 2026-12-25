@@ -28,16 +28,16 @@ function test_stm_x_adode_vs_augmented_eom(;verbosity::Int = 0)
     p = SCPLib.dynamics_input(params, u)
 
     function eom!(drv, rv, pu, t)
-        (; params, u) = pu
+        μ_, u_ = pu.params.μ, pu.u     # do not destructure into captured names `params`/`u`
         x, y, z = rv[1:3]
         vx, vy, vz = rv[4:6]
-        r1 = sqrt( (x+params.μ)^2 + y^2 + z^2 )
-        r2 = sqrt( (x-1+params.μ)^2 + y^2 + z^2 )
+        r1 = sqrt( (x+μ_)^2 + y^2 + z^2 )
+        r2 = sqrt( (x-1+μ_)^2 + y^2 + z^2 )
         drv[1:3] = rv[4:6]
-        drv[4] =  2*vy + x - ((1-params.μ)/r1^3)*(params.μ+x) + (params.μ/r2^3)*(1-params.μ-x)
-        drv[5] = -2*vx + y - ((1-params.μ)/r1^3)*y - (params.μ/r2^3)*y
-        drv[6] = -((1-params.μ)/r1^3)*z - (params.μ/r2^3)*z
-        drv[4:6] += u[1:3]
+        drv[4] =  2*vy + x - ((1-μ_)/r1^3)*(μ_+x) + (μ_/r2^3)*(1-μ_-x)
+        drv[5] = -2*vx + y - ((1-μ_)/r1^3)*y - (μ_/r2^3)*y
+        drv[6] = -((1-μ_)/r1^3)*z - (μ_/r2^3)*z
+        drv[4:6] += u_[1:3]
         return
     end
 
@@ -89,16 +89,16 @@ function test_stm_u_adode_vs_augmented_eom(;verbosity::Int = 0)
     p = SCPLib.dynamics_input(params, u)
 
     function eom!(drv, rv, pu, t)
-        (; params, u) = pu
+        μ_, u_ = pu.params.μ, pu.u     # do not destructure into captured names `params`/`u`
         x, y, z = rv[1:3]
         vx, vy, vz = rv[4:6]
-        r1 = sqrt( (x+params.μ)^2 + y^2 + z^2 )
-        r2 = sqrt( (x-1+params.μ)^2 + y^2 + z^2 )
+        r1 = sqrt( (x+μ_)^2 + y^2 + z^2 )
+        r2 = sqrt( (x-1+μ_)^2 + y^2 + z^2 )
         drv[1:3] = rv[4:6]
-        drv[4] =  2*vy + x - ((1-params.μ)/r1^3)*(params.μ+x) + (params.μ/r2^3)*(1-params.μ-x)
-        drv[5] = -2*vx + y - ((1-params.μ)/r1^3)*y - (params.μ/r2^3)*y
-        drv[6] = -((1-params.μ)/r1^3)*z - (params.μ/r2^3)*z
-        drv[4:6] += u[1:3]
+        drv[4] =  2*vy + x - ((1-μ_)/r1^3)*(μ_+x) + (μ_/r2^3)*(1-μ_-x)
+        drv[5] = -2*vx + y - ((1-μ_)/r1^3)*y - (μ_/r2^3)*y
+        drv[6] = -((1-μ_)/r1^3)*z - (μ_/r2^3)*z
+        drv[4:6] += u_[1:3]
         return
     end
 
@@ -144,16 +144,16 @@ function test_stm_adode_vs_augmented_eom(;verbosity::Int = 0)
     p = SCPLib.dynamics_input(params, u)
 
     function eom!(drv, rv, pu, t)
-        (; params, u) = pu
+        μ_, u_ = pu.params.μ, pu.u     # do not destructure into captured names `params`/`u`
         x, y, z = rv[1:3]
         vx, vy, vz = rv[4:6]
-        r1 = sqrt( (x+params.μ)^2 + y^2 + z^2 )
-        r2 = sqrt( (x-1+params.μ)^2 + y^2 + z^2 )
+        r1 = sqrt( (x+μ_)^2 + y^2 + z^2 )
+        r2 = sqrt( (x-1+μ_)^2 + y^2 + z^2 )
         drv[1:3] = rv[4:6]
-        drv[4] =  2*vy + x - ((1-params.μ)/r1^3)*(params.μ+x) + (params.μ/r2^3)*(1-params.μ-x)
-        drv[5] = -2*vx + y - ((1-params.μ)/r1^3)*y - (params.μ/r2^3)*y
-        drv[6] = -((1-params.μ)/r1^3)*z - (params.μ/r2^3)*z
-        drv[4:6] += u[1:3]
+        drv[4] =  2*vy + x - ((1-μ_)/r1^3)*(μ_+x) + (μ_/r2^3)*(1-μ_-x)
+        drv[5] = -2*vx + y - ((1-μ_)/r1^3)*y - (μ_/r2^3)*y
+        drv[6] = -((1-μ_)/r1^3)*z - (μ_/r2^3)*z
+        drv[4:6] += u_[1:3]
         return
     end
 

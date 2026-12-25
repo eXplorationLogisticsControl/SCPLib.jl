@@ -109,7 +109,8 @@ end
 Second-order state-transition tensor by nested ForwardDiff through the ODE solve.
 Slow; intended as a reference (test oracle) for the STT variational equations.
 
-`params` is the ODE parameter `p = (; params, u)`; the control is held constant over `tspan`.
+`params` is the ODE parameter `p = (; params, u)`; only `params.params` is used, and the control
+is `u0` (held constant over `tspan`), not `params.u`.
 With `z = [x0; u0]` (`n = nx + nu`), returns `(xf, Φ, Ψ)` where
 
 - `xf = x(tf)` (length `nx`)

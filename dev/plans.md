@@ -132,7 +132,8 @@ i.e. on every relinearization.
   | 1e-12 | 0.5 TU | 9.3 ms, 33 steps | 0.63 ms, 24 steps |
   | 1e-8 | 0.5 TU | 2.5 ms, 12 steps | 0.13 ms, 9 steps |
 
-  That is roughly 15–20× per segment, and the Ψ block adds steps. This supports choice 7: run Ψ
+  That is roughly 15–20× per segment, and the Ψ block adds steps. After the review fix that
+  fuses `f`, `F_y`, `F_yy` into one nested pass: 6.0 ms at 1e-12 and 2.1 ms at 1e-8 (≈15×). This supports choice 7: run Ψ
   in a separate pass with looser tolerances. The F_yy evaluation (nested duals) dominates; a
   hand-written or symmetric-only Hessian is the obvious optimisation.
 
@@ -248,3 +249,23 @@ i.e. on every relinearization.
 | S8 `solution.info[:Δ]` aliasing | Accepted → step 3 (allocate) + test |
 | S9 test gaps (linear-in-u dynamics, symmetry check weak, no layout/invariance tests) | Accepted → steps 1 and 5 |
 | Nits (line refs, algorithm `show`, outer constructor, `δ_s` default, docs caveats, `tr_u` column N) | Accepted → folded in above |
+
+### Adversarial review of steps 0–1 code (2026-12-25): disposition
+
+The reviewer confirmed the math, index order, oracle, tolerances (errors ~1e-14 to 3e-13 vs
+tolerances of 1e-8/1e-7), types, small sizes and thread safety by running probes. Mutation
+testing: every injected bug was caught except a j↔l swap of Ψ, which no test can detect because
+Ψ is symmetric in those indices; it does not matter for Φ_A/Φ_B or ν.
+
+| Finding | Disposition |
+|---|---|
+| `test_stm_utils.jl` closures destructure `(; params, u) = pu`, which overwrites the enclosing function's locals (boxed captures) | Fixed (`μ_, u_ = pu.params.μ, pu.u`). About 20 other test files on `main` do the same to `params`; harmless today (same value), left alone |
+| RHS computed `F_y` twice and `f` three times; slice copies | Fixed: one fused nested `jacobian!` gives `f`, `F_y`, `F_yy`; `@views`. This exposed the same closure-capture trap again (inner `res` overwrote outer `res`), caught by tests and fixed |
+| `eom::Function` rejects callable structs | Fixed (untyped) |
+| `isinplace` misdetects an out-of-place eom with a 4-arg method | Fixed: `inplace` keyword override, documented |
+| `similar` buffer uninitialised for in-place eom | Fixed (`zeros`) |
+| `init_continuous_stt_state` hard-codes Float64 | Fixed (`float(eltype(x0))`) |
+| `get_stt_adode` ignores `params.u` | Documented |
+| Missing tests: time-dependent eom, `nu = 0`, `EnsembleThreads` | Added (`test_stt_time_dependent_nu0_threads`) |
+| `promote_type` fails for an untyped `u = []` | Not fixed (SCPLib always builds `Float64` control buffers) |
+
