@@ -14,6 +14,7 @@
   - Review fixes for steps 0–1.
   - Step 2: nonlinearity index from a separate STT pass.
   - Step 3: state-dependent trust-region struct and logic.
+  - Review fixes for steps 2–3 (steps 2–3 and their fixes are local, not yet pushed).
 - **Next: step 4.** See "Handoff notes" at the end of this file.
 - `TrustRegions` (on `main`) has an unused `:StateDependent` tag; steps 3–4 will take it over.
 
@@ -184,7 +185,8 @@ i.e. on every relinearization.
   `set_trust_region_shape!`, which step 4 calls right after relinearization.
 - A failed STT segment (`retcode`) throws instead of leaving a stale column.
 - Defaults: `stt_reltol/abstol = max(ode tol, 1e-8)`, `δ_bounds = Δ_bounds`,
-  `tr_shape_bounds = (1e-3, 1e3)` (to revisit with the pendulum benchmark in step 5).
+  `tr_shape_bounds = (1e-3, 1e3)` (accepted by the user for now, 2026-12-25; may be tuned
+  with the pendulum benchmark in step 5).
   `δ_bounds`, `tr_shape_bounds` and `Δ_bounds` are validated (`0 < lo ≤ hi < Inf`) only in
   state-dependent mode; `Δ0` there must be a positive finite scalar.
 - **Effective `δ_s` range (after the code review, refines choice 3).** `δ_s` is kept in
@@ -362,4 +364,5 @@ Uniform-mode iterate histories are still bit-identical to before step 3 after th
     already handle the mode. `update_trust_region!`'s return value already means "a radius
     changed", so `flag_trust_region` needs no change.
   - Iteration printout: show `δ_s` in the Δ column in this mode; store `solution.info[:δ_s]`.
-  - Defaults to revisit with the pendulum benchmark: `tr_shape_bounds = (1e-3, 1e3)`.
+  - `tr_shape_bounds = (1e-3, 1e3)` is accepted as the default for now; don't change it in
+    step 4 (step 5's pendulum benchmark may tune it).
