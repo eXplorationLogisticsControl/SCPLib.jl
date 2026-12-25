@@ -84,4 +84,5 @@ end
 @testset "State-dependent trust region" begin
     include("test_nonlinearity_index.jl")
     include("test_trust_region_state_dependent.jl")
+    include("test_scp_state_dependent.jl")
 end
