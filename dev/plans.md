@@ -185,6 +185,17 @@ i.e. on every relinearization.
 - A failed STT segment (`retcode`) throws instead of leaving a stale column.
 - Defaults: `stt_reltol/abstol = max(ode tol, 1e-8)`, `δ_bounds = Δ_bounds`,
   `tr_shape_bounds = (1e-3, 1e3)` (to revisit with the pendulum benchmark in step 5).
+  `δ_bounds`, `tr_shape_bounds` and `Δ_bounds` are validated (`0 < lo ≤ hi < Inf`) only in
+  state-dependent mode; `Δ0` there must be a positive finite scalar.
+- **Effective `δ_s` range (after the code review, refines choice 3).** `δ_s` is kept in
+  `effective_scale_bounds(algo) = [max(δ_min, min_j Δ_min/shape_j), min(δ_max, max_j Δ_max/shape_j)]`
+  over the used entries (pinned to one value in `δ_bounds` if that range is empty). Outside it every
+  radius is saturated, so clamping there never changes the radii. `set_trust_region_shape!` and
+  `clamp_trust_region!` clamp into it; `update_trust_region!` scales within it, and keeps scaling
+  until some radius changes or the end is reached (only matters when the shape spread exceeds
+  `Δ_max/Δ_min`, which leaves gaps); the at-bound/ceiling predicates test its ends (plus the
+  radius "or" clauses) and the dual-bound ceiling uses its upper end. With shape ≡ 1 and
+  `δ_bounds = Δ_bounds` all of this reduces to uniform mode.
 - The algorithm kwargs and struct fields (`trust_region_type`, `δ_bounds`, `tr_shape_bounds`,
   `tr_u_rows`) were added in step 3, since the trust-region logic reads them;
   `build_trust_regions` validates them for both algorithms. The mode is stored once, as
@@ -295,7 +306,32 @@ testing: every injected bug was caught except a j↔l swap of Ψ, which no test 
 | Missing tests: time-dependent eom, `nu = 0`, `EnsembleThreads` | Added (`test_stt_time_dependent_nu0_threads`) |
 | `promote_type` fails for an untyped `u = []` | Not fixed (SCPLib always builds `Float64` control buffers) |
 
-### Handoff notes (for whoever picks up step 2)
+### Adversarial review of steps 2–3 code (2026-12-25): disposition
+
+The reviewer confirmed Eq. (28) (pure, analytic, oracle with `Vern7`/`Tsit5`, Adjoint `x_ref`),
+the shape rules, every path NaN can take (never reaches a JuMP constraint; predicates, change
+detection, dual bound and `trust_region_active` skip it), `SparseAxisArray` indexing/deletion,
+uniform `tr_u_rows` end to end (continuous and mixed, repeated solves), the shape ≡ 1 invariance
+precondition, threads and `u_bias`. Mutation testing: 13 mutants, 6 survived (below).
+
+| Finding | Disposition |
+|---|---|
+| **Bug:** shrinking `δ_s` while every radius sits at `Δ_max` (e.g. linear dynamics: shape `r_max = 1e3` with the SCvx* defaults) moves no radius, returns `false`, and the predicates say "not at bound" → `solve!` would re-solve the same subproblem ~6 times. Mirror case for expand at `Δ_min` | Fixed: effective `δ_s` range + scale-until-change loop (see "As implemented"). Tests for both saturated cases, the SCvx*-defaults case, the pinned case and the gap case |
+| Uniform mode now rejected `Δ_bounds = (0.0, …)` (δ_bounds defaulted to Δ_bounds and was checked in both modes) | Fixed: bounds checked only in state-dependent mode; test |
+| A user Matrix `Δ0_u` got NaN rows written into it by the row mask (aliasing) | Fixed: the Matrix constructor copies; test |
+| Choice-5 warning (state-dependent, `nu > 0`, no control TR) missing | Deferred to step 4 (`solve!`, where `nu` is known) |
+| `set_trust_region_shape!` relied on `ensure_trust_region_control!` having run | Fixed: it calls it; test with a lazily built `tr_u` |
+| `ImpulsiveProblem`/`MixedProblem` have no `compute_nonlinearity_index` field | Step 4: set the flag through a dispatching setter (like `nonlinearity_index_requested`) |
+| `Δ0 = NaN` accepted in state-dependent mode | Fixed: must be positive and finite; test |
+| Test gaps: STT tolerances never checked as used; tspan never checked (autonomous eoms only); retcode error untested; NaN re-fill of an existing ν untested; tr_u-only change detection untested | Fixed: tolerance test (loose STT changes ν, loose ODE does not), time-dependent eom on a non-uniform mesh vs oracle, blow-up eom → error, override test starts from a finite ν, tr_u-only shrink test. (The 6th survivor, a redundant `δ_s` sync, became moot) |
+| `tr_u_rows` silently ignored without the control TR, unchecked until solve | Fixed: warning, and range-checked at construction when `nu` is given |
+| A masked row cannot be unmasked later in uniform mode | Documented (`mask_control_trust_region_rows!`) |
+| `maxlog = 1` warning fires once per session, not per solve | Accepted (noted) |
+| `Rodas5()` autodiff fails in both passes | Not a regression; `Rodas5(autodiff = false)` works |
+
+Uniform-mode iterate histories are still bit-identical to before step 3 after these fixes.
+
+### Handoff notes (for whoever picks up step 4)
 
 - **Workflow the user asked for:** for each step, implement it, commit it, then run an
   adversarial review (a fresh agent given the code and spec, not your conclusions). Fix the
@@ -303,23 +339,27 @@ testing: every injected bug was caught except a j↔l swap of Ψ, which no test 
 - **Running tests:** run from `test/` with `julia --project=.. runtests.jl`, which takes about
   6 min in total. A single file:
   `julia --project=.. -e 'using Test; include("../src/SCPLib.jl"); verbosity=0; get_plot=false; include("test_stt.jl")'`.
-  Filter out the `Replacing docs` warnings. The first load compiles for about 1–2 min. The STT
-  tests take about 35 s cold, most of it compiling nested duals.
+  Filter out the `Replacing docs` warnings. The first load compiles for about 1–2 min.
+- **Uniform-mode regression harness** (used for step 3): record `(x, u, x_ref, u_ref, tr.Δ,
+  tr_u.Δ, tr_active)` at every iteration of 23 existing test files by adding a more specific
+  `trust_region_limiting` method that logs and `invoke`s the generic one, `serialize` the log, and
+  compare before/after with `isequal`. Re-create it for step 4 (it lived in the session scratchpad).
 - **Julia closure-capture trap (hit 3 times so far):** if a closure assigns a name that is also a
   local of the enclosing function (`res = …`, or `(; params, u) = pu`), it overwrites that local
   (boxed capture). Use distinct names inside closures.
-- **Where step 2 hooks in:**
-  - `get_trajectory_augmented` (`src/continuous_problem.jl` ~L110) shows the ensemble
-    `prob_func` pattern to copy for the Ψ pass.
-  - `set_linearized_constraints!` (`src/nlconstraints.jl` ~L56) is where
-    `set_nonlinearity_index!` gets called when `prob.compute_nonlinearity_index` is on.
-  - `MultipleShootingCache` is in `src/linearization.jl`.
-  - The STT API is `get_continuous_stt_eom(eom, nx, nu; inplace)`,
-    `init_continuous_stt_state` and `unpack_continuous_stt_state -> (x, Φ, Ψ)`, with
-    `Φ[:,1:nx] = Φ_A` and `Φ[:,nx+1:end] = Φ_B`.
-  - Out-of-place `eom` is passed to `ContinuousProblem` as its positional `eom!` argument (see
-    `examples/cr3bp/ex_scvxstar_oop_dynamics.jl`); `get_continuous_stt_eom` already handles both
-    forms.
-- **Cost:** the STT pass is about 15× the STM pass per segment (see step 1), so give it its own
-  tolerances (`stt_reltol`, `stt_abstol`; choice 7).
-
+- **Where step 4 hooks in:**
+  - Remove the `error(...)` guard at the top of `solve!` in `scvxstar.jl` and `scvx.jl`
+    (marked `TODO(#19 step 4)`).
+  - Validation in `solve!`: `ContinuousProblem`, `shooting_method == :multiple`; warn (choice 5)
+    if `nu > 0` and `use_trustregion_control = false`.
+  - Flag lifecycle (choice 8): every `solve!` of all four algorithms sets
+    `prob.compute_nonlinearity_index` — add a dispatching setter, since only `ContinuousProblem`
+    has the field.
+  - In the reference-update branch, call `set_trust_region_shape!(algo, prob)` between
+    `set_linearized_constraints!` and `set_trust_region_constraints!`. It errors on a stale ν,
+    builds a lazy `tr_u`, and clamps `δ_s` into the effective range.
+  - `clamp_trust_region!` and `mask_unused_control_trust_region!` at the start of `solve!`
+    already handle the mode. `update_trust_region!`'s return value already means "a radius
+    changed", so `flag_trust_region` needs no change.
+  - Iteration printout: show `δ_s` in the Δ column in this mode; store `solution.info[:δ_s]`.
+  - Defaults to revisit with the pendulum benchmark: `tr_shape_bounds = (1e-3, 1e3)`.

@@ -32,6 +32,19 @@ function eom_nli_linear!(dx, x, pu, t)
     return
 end
 
+# time-dependent forcing, to check that each segment is integrated over its own (t_k, t_k+1)
+function eom_nli_timedep!(dx, x, pu, t)
+    dx[1] = x[2]
+    dx[2] = -sin(x[1]) * (1 + 0.5 * cos(3t)) + pu.u[1] * x[1]
+    return
+end
+
+# finite-time blow-up (x' = x², x(0) = 10 blows up at t = 0.1)
+function eom_nli_blowup!(dx, x, pu, t)
+    dx[1] = x[1]^2 + pu.u[1]
+    return
+end
+
 # time-dilated pendulum, u = [a, σ]
 function eom_nli_pendulum!(dx, x, pu, t)
     a, σ = pu.u[1], pu.u[2]
@@ -161,6 +174,37 @@ function test_nonlinearity_index_pendulum()
 end
 
 
+function test_nonlinearity_index_timedep_tolerances()
+    # non-uniform mesh, time-dependent eom: each column matches the oracle on its own interval
+    times = [0.0, 0.15, 0.6, 0.7, 1.4]
+    N = length(times)
+    x_ref = [0.3 -0.2 0.5 0.1 0.0; -0.2 0.4 0.0 0.3 0.1]
+    u_ref = [0.7 -0.3 0.2 0.5]
+    prob = nli_problem(eom_nli_timedep!, x_ref, u_ref, times)
+    ν = SCPLib.set_nonlinearity_index!(prob, x_ref, u_ref)
+    for k in 1:N-1
+        _, Φo, Ψo = SCPLib.get_stt_adode(eom_nli_timedep!, x_ref[:, k], u_ref[:, k], (times[k], times[k+1]),
+                                         SCPLib.dynamics_input(ParamsNLI(1.0), u_ref[:, k]), Vern7();
+                                         reltol = 1e-12, abstol = 1e-12)
+        @test ν[:, k] ≈ SCPLib.nonlinearity_index(Φo, Ψo) rtol = 1e-8
+    end
+
+    # the STT pass uses stt_reltol/stt_abstol, not the first-order tolerances
+    kw = (; ode_method = Tsit5())
+    tight = SCPLib.set_nonlinearity_index!(nli_problem(eom_nli_timedep!, x_ref, u_ref, times; kw...), x_ref, u_ref)
+    loose_stt = SCPLib.set_nonlinearity_index!(
+        nli_problem(eom_nli_timedep!, x_ref, u_ref, times; kw..., stt_reltol = 1e-3, stt_abstol = 1e-3), x_ref, u_ref)
+    loose_ode = SCPLib.set_nonlinearity_index!(
+        nli_problem(eom_nli_timedep!, x_ref, u_ref, times; kw..., ode_reltol = 1e-3, ode_abstol = 1e-3), x_ref, u_ref)
+    @test norm(loose_stt - tight) > 1e-8
+    @test loose_ode == tight
+
+    # a failed STT segment is an error, not a silently wrong ν
+    prob_b = nli_problem(eom_nli_blowup!, [10.0 0.0], [0.0;;], [0.0, 1.0])
+    @test_throws ErrorException SCPLib.set_nonlinearity_index!(prob_b, [10.0 0.0], [0.0;;])
+end
+
+
 function test_nonlinearity_index_lifecycle()
     N = 5
     times = collect(LinRange(0.0, 1.0, N))
@@ -197,7 +241,10 @@ function test_nonlinearity_index_lifecycle()
             p.model[:ξ_dyn][:, k])
         return g, nothing, nothing
     end
+    # (start from a valid ν, so that the stale marker must overwrite it)
     prob2 = nli_problem(eom_nli_pendulum!, x_ref, u_ref, times; set_linearized_constraints! = lin_override)
+    SCPLib.set_nonlinearity_index!(prob2, x_ref, u_ref)
+    @test all(isfinite, prob2.lincache.ν)
     prob2.compute_nonlinearity_index = true
     SCPLib.set_linearized_constraints!(prob2, x_ref, u_ref)
     @test all(isnan, prob2.lincache.ν)
@@ -220,5 +267,6 @@ end
     test_nonlinearity_index_scalar_analytic()
     test_nonlinearity_index_linear()
     test_nonlinearity_index_pendulum()
+    test_nonlinearity_index_timedep_tolerances()
     test_nonlinearity_index_lifecycle()
 end

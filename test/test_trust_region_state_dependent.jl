@@ -74,8 +74,16 @@ function test_sdtr_construction()
     @test_throws ArgumentError SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent, Δ0 = ones(2, 4))
     @test_throws ArgumentError SCPLib.SCvxStar(2, 4; trust_region_type = :foo)
     @test_throws ArgumentError SCPLib.SCvx(2, 4; trust_region_type = :state_dependent, δ_bounds = (1.0, 0.1))
-    @test_throws ArgumentError SCPLib.SCvx(2, 4; tr_shape_bounds = (0.0, 1.0))
+    @test_throws ArgumentError SCPLib.SCvx(2, 4; trust_region_type = :state_dependent, tr_shape_bounds = (0.0, 1.0))
+    @test_throws ArgumentError SCPLib.SCvx(2, 4; trust_region_type = :state_dependent, tr_shape_bounds = (1.0, Inf))
+    @test_throws ArgumentError SCPLib.SCvx(2, 4; trust_region_type = :state_dependent, Δ_bounds = (0.0, 1.0))
+    @test_throws ArgumentError SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent, Δ0 = NaN)
+    @test_throws ArgumentError SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent, Δ0 = -1.0)
+    @test_throws ArgumentError SCPLib.SCvxStar(2, 4; nu = 3, use_trustregion_control = true, tr_u_rows = [4])
     @test_logs (:warn, r"Δ0_u is ignored") SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent, Δ0_u = 0.3)
+    @test_logs (:warn, r"tr_u_rows is ignored") SCPLib.SCvxStar(2, 4; tr_u_rows = [1])
+    # settings that only matter in state-dependent mode are not checked in uniform mode (as on main)
+    @test SCPLib.SCvxStar(2, 4; Δ_bounds = (0.0, 1.0)).Δ_bounds == (0.0, 1.0)
 
     # uniform defaults are unchanged
     for algo_u in (SCPLib.SCvxStar(2, 4; nu = 3, use_trustregion_control = true),
@@ -200,25 +208,66 @@ function test_sdtr_update()
     SCPLib.clamp_trust_region!(algo)
     @test algo.tr.δ_s == 1e-3
 
-    # saturated ceiling: every radius at Δ_max although δ_s < δ_max ("or" clause)
+    # saturated ceiling: every radius at Δ_max although δ_s < δ_max. δ_s is kept at the
+    # effective upper end Δ_max / max(shape) = 0.5, so a shrink moves the radii at once
     prob.lincache.ν = zeros(5, 3)                           # shape = r_max = 10 everywhere
     algo_c = sdtr_algo(Δ0 = 1.0)
     SCPLib.set_trust_region_shape!(algo_c, prob)
-    @test all(==(5.0), algo_c.tr.Δ) && algo_c.tr.δ_s < algo_c.δ_bounds[2]
+    @test all(==(5.0), algo_c.tr.Δ)                         # same radii as with δ_s = 1
+    @test SCPLib.effective_scale_bounds(algo_c) == (1e-3, 0.5)
+    @test algo_c.tr.δ_s == 0.5 && algo_c.tr_u.δ_s == 0.5
     @test SCPLib.trust_region_at_ceiling(algo_c)
-    @test !SCPLib.update_trust_region!(algo_c, :expand)     # δ_s moves, no radius does
-    @test algo_c.tr.δ_s == 3.0
+    @test !SCPLib.update_trust_region!(algo_c, :expand)
+    @test algo_c.tr.δ_s == 0.5
     @test !SCPLib.trust_region_at_lower_bound(algo_c)
+    @test SCPLib.update_trust_region!(algo_c, :shrink)
+    @test all(==(2.5), algo_c.tr.Δ)
+
+    # same with the SCvx* defaults (Δ_bounds = δ_bounds = (1e-10, 10), shape r_max = 1e3): the
+    # first shrink after the shape is set must change the radii
+    algo_d = SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent)
+    SCPLib.set_trust_region_shape!(algo_d, prob)
+    @test all(==(10.0), algo_d.tr.Δ)
+    @test SCPLib.update_trust_region!(algo_d, :shrink)
+    @test all(==(5.0), algo_d.tr.Δ)
 
     # saturated lower bound: every radius at Δ_min although δ_s > δ_min
     prob.lincache.ν = fill(1e6, 5, 3)                      # shape = r_min = 0.1 everywhere
     algo_l = sdtr_algo(Δ0 = 1.0, Δ_bounds = (0.2, 5.0))
     SCPLib.set_trust_region_shape!(algo_l, prob)
     @test all(==(0.2), filter(!isnan, algo_l.tr_u.Δ)) && all(==(0.2), algo_l.tr.Δ)
-    @test algo_l.tr.δ_s > algo_l.δ_bounds[1]
+    @test algo_l.tr.δ_s == 2.0 > algo_l.δ_bounds[1]          # effective lower end Δ_min / r_min
     @test SCPLib.trust_region_at_lower_bound(algo_l)
     @test !SCPLib.update_trust_region!(algo_l, :shrink)
     @test !SCPLib.trust_region_at_ceiling(algo_l)
+    @test SCPLib.update_trust_region!(algo_l, :expand)
+
+    # every δ_s in δ_bounds gives the same radii: δ_s is pinned and nothing moves
+    prob.lincache.ν = zeros(5, 3)
+    algo_p = sdtr_algo(Δ0 = 3.0, δ_bounds = (1.0, 10.0))     # Δ_max / r_max = 0.5 < δ_min
+    SCPLib.set_trust_region_shape!(algo_p, prob)
+    @test SCPLib.effective_scale_bounds(algo_p) == (1.0, 1.0) && algo_p.tr.δ_s == 1.0
+    @test SCPLib.trust_region_at_ceiling(algo_p) && SCPLib.trust_region_at_lower_bound(algo_p)
+    @test !SCPLib.update_trust_region!(algo_p, :shrink) && !SCPLib.update_trust_region!(algo_p, :expand)
+
+    # shape spread wider than Δ_max/Δ_min leaves a gap in δ_s where no radius moves: one update
+    # keeps scaling across it (an identical subproblem would only be rejected again)
+    prob.lincache.ν = [0.1 0.1 0.1; 10.0 10.0 10.0; ones(3, 3)]   # x shapes 10 and 0.1
+    algo_g = SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent, Δ0 = 1.0, Δ_bounds = (0.5, 1.0),
+                             δ_bounds = (1e-3, 10.0), tr_shape_bounds = (0.1, 10.0))
+    SCPLib.set_trust_region_shape!(algo_g, prob)
+    @test algo_g.tr.Δ ≈ [1.0 1.0 1.0 1.0; 0.5 0.5 0.5 0.5]
+    @test SCPLib.update_trust_region!(algo_g, :shrink)
+    @test algo_g.tr.δ_s == 0.0625                           # 1 -> 0.5 -> 0.25 -> 0.125 -> 0.0625
+    @test algo_g.tr.Δ ≈ [0.625 0.625 0.625 0.625; 0.5 0.5 0.5 0.5]
+
+    # only the control radii move: still a change, and δ_s is scaled once
+    prob.lincache.ν = [zeros(2, 3); ones(3, 3)]              # x shape 10 (at Δ_max = 5), u shape 1
+    algo_u = sdtr_algo(Δ0 = 1.0)
+    SCPLib.set_trust_region_shape!(algo_u, prob)
+    @test SCPLib.update_trust_region!(algo_u, :shrink)
+    @test algo_u.tr.δ_s == 0.5
+    @test all(==(5.0), algo_u.tr.Δ) && all(==(0.5), algo_u.tr_u.Δ[:, 1:3])
 
     # mixed: some radii saturated, others not -> neither predicate holds and expand changes radii
     prob.lincache.ν = copy(ν_SDTR)
@@ -226,6 +275,15 @@ function test_sdtr_update()
     SCPLib.set_trust_region_shape!(algo_m, prob)
     @test !SCPLib.trust_region_at_ceiling(algo_m) && !SCPLib.trust_region_at_lower_bound(algo_m)
     @test SCPLib.update_trust_region!(algo_m, :expand)
+
+    # a control trust region that is built lazily is shaped too (no reliance on call order)
+    algo_lz = SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent, use_trustregion_control = true,
+                              tr_u_rows = [2], tr_shape_bounds = (0.1, 10.0))
+    @test isnothing(algo_lz.tr_u)
+    SCPLib.set_trust_region_shape!(algo_lz, prob)
+    @test algo_lz.tr_u.Δ_type == :StateDependent
+    @test all(isnan, algo_lz.tr_u.Δ[[1, 3], :]) && all(isnan, algo_lz.tr_u.Δ[:, 4])
+    @test algo_lz.tr_u.shape[2, 1:3] ≈ [1/7, 1/7, 1/7]
 end
 
 
@@ -250,7 +308,7 @@ function test_sdtr_dual_bound()
     @test value.(x) ≈ x_ref .+ algo.tr.Δ atol = 1e-7
     @test value.(u[[1, 3], :]) ≈ u_ref[[1, 3], :] .+ algo.tr_u.Δ[[1, 3], 1:3] atol = 1e-7
 
-    ceil_x = clamp.(10.0 .* algo.tr.shape, 1e-6, 5.0)       # δ_max = 10
+    ceil_x = clamp.(10.0 .* algo.tr.shape, 1e-6, 5.0)       # δ_max = 10 (= effective upper end here)
     ceil_u = clamp.(10.0 .* algo.tr_u.shape, 1e-6, 5.0)
     @test SCPLib.trust_region_ceiling(algo, algo.tr) ≈ ceil_x
     expected = sum(ceil_x .- algo.tr.Δ) + sum((ceil_u .- algo.tr_u.Δ)[[1, 3], 1:3])
@@ -282,9 +340,16 @@ function test_sdtr_uniform_control_rows()
     SCPLib.set_trust_region_constraints!(algo2, prob2, x2, u2)
     @test length(prob2.model[:constraint_trust_region_u_lb]) == prob2.N - 1
 
-    # out-of-range rows
-    algo3 = SCPLib.SCvxStar(2, 4; nu = 3, use_trustregion_control = true, tr_u_rows = [4])
+    # out-of-range rows (nu only known at the solve)
+    algo3 = SCPLib.SCvxStar(2, 4; use_trustregion_control = true, tr_u_rows = [4])
+    SCPLib.ensure_trust_region_control!(algo3, prob)
     @test_throws ArgumentError SCPLib.mask_unused_control_trust_region!(algo3, prob)
+
+    # a user Matrix Δ0_u is not modified by the mask
+    M = fill(0.1, 3, 4)
+    algo4 = SCPLib.SCvxStar(2, 4; nu = 3, use_trustregion_control = true, Δ0_u = M, tr_u_rows = [1])
+    SCPLib.mask_unused_control_trust_region!(algo4, prob)
+    @test all(isnan, algo4.tr_u.Δ[2:3, :]) && all(==(0.1), M)
 end
 
 

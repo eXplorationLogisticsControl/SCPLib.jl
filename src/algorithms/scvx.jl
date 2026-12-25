@@ -61,7 +61,7 @@ mutable struct SCvx <: TrustRegionAlgorithm
     )
         # the control trust-region is built at the first solve if `nu` is not given
         tr, tr_u, Δ0_u, δ_bounds = build_trust_regions(nx, N, nu, Δ0, Δ0_u, use_trustregion_control,
-                                                       trust_region_type, Δ_bounds, δ_bounds, tr_shape_bounds)
+                                                       trust_region_type, Δ_bounds, δ_bounds, tr_shape_bounds, tr_u_rows)
 
         new(tr, tr_u, w, rhos, alphas, Δ_bounds, use_trustregion_control, Δ0_u, δ_bounds, tr_shape_bounds, tr_u_rows)
     end

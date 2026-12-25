@@ -109,7 +109,7 @@ mutable struct SCvxStar <: TrustRegionAlgorithm
 
         # setup trust-regions (the control trust-region is built at the first solve if `nu` is not given)
         tr, tr_u, Δ0_u, δ_bounds = build_trust_regions(nx, N, nu, Δ0, Δ0_u, use_trustregion_control,
-                                                       trust_region_type, Δ_bounds, δ_bounds, tr_shape_bounds)
+                                                       trust_region_type, Δ_bounds, δ_bounds, tr_shape_bounds, tr_u_rows)
 
         # construct algorithm struct
         new(
