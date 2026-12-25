@@ -9,7 +9,8 @@ SCvx* algorithm
 - `N::Int`: number of time steps
 - `ng::Int`: number of non-convex equality constraints
 - `nh::Int`: number of non-convex inequality constraints
-- `Δ0::Float64`: initial trust-region size
+- `Δ0`: initial trust-region size (default `0.05`; the initial `δ_s`, default `1.0`, in
+  state-dependent mode)
 - `w0::Float64`: initial penalty weight
 - `rhos::Tuple{Real,Real,Real}`: trust-region acceptance thresholds
 - `alphas::Tuple{Real,Real}`: trust-region size update factors
@@ -20,9 +21,24 @@ SCvx* algorithm
 - `l1_penalty::Bool`: whether to append an l1 penalty term `√w‖·‖₁` to the augmented Lagrangian
 - `nu::Union{Nothing,Int}`: number of controls (optional; only used to build the control trust-region
   at construction, otherwise it is built from the problem at the first solve)
-- `Δ0_u`: initial control trust-region size (used if `use_trustregion_control = true`)
+- `Δ0_u`: initial control trust-region size (used if `use_trustregion_control = true`; default `0.1`)
 - `use_trustregion_control::Bool`: whether to also impose a trust-region on the controls `u`
 - `shooting_method::Symbol`: `:multiple` or `:forwardbackward`
+- `trust_region_type::Symbol`: `:uniform` (default) or `:state_dependent` (see below)
+- `δ_bounds::Tuple{Float64,Float64}`: bounds on the state-dependent scale `δ_s` (default `Δ_bounds`)
+- `tr_shape_bounds::Tuple{Float64,Float64}`: bounds `(r_min, r_max)` on the state-dependent shape
+  `1/ν` (default `(1e-3, 1e3)`)
+- `tr_u_rows::Union{Nothing,Vector{Int}}`: rows of `u` bounded by the control trust-region
+  (default `nothing`: all rows); the other rows get no trust-region constraint
+
+!!! note "State-dependent trust region"
+    With `trust_region_type = :state_dependent` (Bernardini, Baresi & Armellin 2024), the radius
+    of variable `j` at node `k` is `clamp(δ_s * clamp(1/ν[j,k], tr_shape_bounds...), Δ_bounds...)`,
+    where `ν` is the nonlinearity index from the second-order state-transition tensor of the
+    segment leaving node `k`. The ratio test scales the single scalar `δ_s` (within `δ_bounds`),
+    shared by the state and control trust regions; the shape is recomputed on every
+    relinearization. `Δ0` is then the initial `δ_s` (scalar, default `1.0`) and `Δ0_u` is
+    ignored. Only `ContinuousProblem` with multiple shooting is supported.
 
 !!! note "Trust-region on the controls"
     By default (`use_trustregion_control = false`) the trust-region only bounds the states `x`.
@@ -52,13 +68,16 @@ mutable struct SCvxStar <: TrustRegionAlgorithm
     l1_penalty::Bool
     use_trustregion_control::Bool
     Δ0_u::Union{Float64,Vector{Float64},Matrix{Float64}}
+    δ_bounds::Tuple{Float64,Float64}
+    tr_shape_bounds::Tuple{Float64,Float64}
+    tr_u_rows::Union{Nothing,Vector{Int}}
 
     function SCvxStar(
         nx::Int,
         N::Int;
         ng::Int = 0,
         nh::Int = 0,
-        Δ0::Union{Float64,Vector{Float64},Matrix{Float64}} = 0.05,
+        Δ0::Union{Nothing,Float64,Vector{Float64},Matrix{Float64}} = nothing,
         w0::Union{Nothing,Float64} = nothing,
         rhos::Tuple{Real,Real,Real} = (0.0, 0.25, 0.7),
         alphas::Tuple{Real,Real} = (2.0, 3.0),
@@ -68,9 +87,13 @@ mutable struct SCvxStar <: TrustRegionAlgorithm
         w_max::Float64 = 1e16,
         l1_penalty::Bool = false,
         nu::Union{Nothing,Int} = nothing,
-        Δ0_u::Union{Float64,Vector{Float64},Matrix{Float64}} = 0.1,
+        Δ0_u::Union{Nothing,Float64,Vector{Float64},Matrix{Float64}} = nothing,
         use_trustregion_control::Bool = false,
         shooting_method::Symbol = :multiple,
+        trust_region_type::Symbol = :uniform,
+        δ_bounds::Union{Nothing,Tuple{Float64,Float64}} = nothing,
+        tr_shape_bounds::Tuple{Float64,Float64} = (1e-3, 1e3),
+        tr_u_rows::Union{Nothing,Vector{Int}} = nothing,
     )
         if shooting_method == :multiple
             λ_dyn = zeros(nx, N-1)
@@ -84,10 +107,9 @@ mutable struct SCvxStar <: TrustRegionAlgorithm
         λ = zeros(ng)
         μ = zeros(nh)
 
-        # setup trust-regions
-        tr = TrustRegions(nx, N, Δ0)
-        # if `nu` is not provided, the control trust-region is built at the first solve
-        tr_u = use_trustregion_control && !isnothing(nu) ? TrustRegions(nu, N, Δ0_u) : nothing
+        # setup trust-regions (the control trust-region is built at the first solve if `nu` is not given)
+        tr, tr_u, Δ0_u, δ_bounds = build_trust_regions(nx, N, nu, Δ0, Δ0_u, use_trustregion_control,
+                                                       trust_region_type, Δ_bounds, δ_bounds, tr_shape_bounds)
 
         # construct algorithm struct
         new(
@@ -106,6 +128,9 @@ mutable struct SCvxStar <: TrustRegionAlgorithm
             l1_penalty,
             use_trustregion_control,
             Δ0_u,
+            δ_bounds,
+            tr_shape_bounds,
+            tr_u_rows,
         )
     end
 end
@@ -113,8 +138,12 @@ end
 
 function Base.show(io::IO, algo::SCvxStar)
     println(io, "SCvx* algorithm")
-    @printf("   Trust-region size Δ                                : %1.2e\n", algo.tr.Δ[1,1])
-    @printf("   Penalty weight w                                   : %1.2e\n", algo.w)
+    print_trust_region_settings(algo)
+    if isnothing(algo.w)
+        @printf("   Penalty weight w                                   : (tuned at the first solve)\n")
+    else
+        @printf("   Penalty weight w                                   : %1.2e\n", algo.w)
+    end
     @printf("   Penalty weight update factor β                     : %1.2e\n", algo.beta)
     @printf("   Use L1 penalty                                     : %s\n", algo.l1_penalty ? "Yes" : "No")
     @printf("   Maximum penalty weight w_max                       : %1.2e\n", algo.w_max)
@@ -358,6 +387,10 @@ function solve!(
 )
     @assert prob.ng == length(algo.λ) "Number of non-convex equality constraints mismatch between problem and algorithm"
     @assert prob.nh == length(algo.μ) "Number of non-convex inequality constraints mismatch between problem and algorithm"
+    if state_dependent_trust_region(algo)
+        # TODO(#19 step 4): flag lifecycle, validation and the shape refresh in the loop
+        error("trust_region_type = :state_dependent is not supported by `solve!` yet")
+    end
     ensure_trust_region_control!(algo, prob)
     clamp_trust_region!(algo)
     if algo.use_trustregion_control

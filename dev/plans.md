@@ -12,7 +12,9 @@
   - Step 0 (below): unused tuple cache methods removed; `get_stt_adode` oracle added.
   - Step 1 (below): STT variational equations (`src/dynamics/stt.jl`, `test/test_stt.jl`).
   - Review fixes for steps 0–1.
-- **Next: step 2.** See "Handoff notes" at the end of this file.
+  - Step 2: nonlinearity index from a separate STT pass.
+  - Step 3: state-dependent trust-region struct and logic.
+- **Next: step 4.** See "Handoff notes" at the end of this file.
 - `TrustRegions` (on `main`) has an unused `:StateDependent` tag; steps 3–4 will take it over.
 
 ---
@@ -138,7 +140,7 @@ i.e. on every relinearization.
   in a separate pass with looser tolerances. The F_yy evaluation (nested duals) dominates; a
   hand-written or symmetric-only Hessian is the obvious optimisation.
 
-**2. Linearization cache and the Ψ pass (`src/linearization.jl`, `src/continuous_problem.jl`, `src/nlconstraints.jl`)**
+**2. Linearization cache and the Ψ pass (`src/linearization.jl`, `src/continuous_problem.jl`, `src/nlconstraints.jl`)** ✅
 - `MultipleShootingCache`: add `ν::Union{Nothing,Matrix{Float64}}` (`(nx+nu) × (N-1)`).
 - `ContinuousProblem`: add fields `eom_stt!` (kwarg, built lazily by `get_continuous_stt_eom`),
   `stt_reltol`, `stt_abstol` and `compute_nonlinearity_index::Bool = false`.
@@ -153,7 +155,7 @@ i.e. on every relinearization.
 - New pure function `nonlinearity_index(Φ, Ψ) -> Vector` (Eq. (28)), unit-tested on its own,
   including the `0/0` and `x/0` columns.
 
-**3. Trust-region struct and logic (`src/trust_region.jl`)**
+**3. Trust-region struct and logic (`src/trust_region.jl`)** ✅
 - `TrustRegions`: add `δ_s::Float64` and `shape::Matrix{Float64}`, plus an outer
   `TrustRegions(Δ, Δ_type)` constructor so the existing outer constructors keep working.
   Repurpose `:StateDependent`, and drop the unused `x_dependent` flag of the matrix constructor.
@@ -172,6 +174,29 @@ i.e. on every relinearization.
   - `Base.show` of `TrustRegions` and of both algorithms (they print `tr.Δ[1,1]`): print the mode
     and `δ_s`.
 - Uniform mode must produce identical iterate histories (see tests).
+
+*As implemented (steps 2–3), where it differs from or adds to the text above:*
+- `nonlinearity_index` maps `0/0 → 0` (not `NaN`, which is the stale marker) and `x/0 → Inf`;
+  non-finite `Φ`/`Ψ` throws. The `clamp(1/ν, r_min, r_max)` rule then gives `r_max` / `r_min`.
+- `set_linearized_constraints!` NaN-fills `ν` **before** dispatching (so a full override that
+  forgets the hook leaves `ν` stale), and computes it in the default path also when only
+  `set_dynamics_cache!` is overridden. The "errors if `ν` holds NaN" check lives in
+  `set_trust_region_shape!`, which step 4 calls right after relinearization.
+- A failed STT segment (`retcode`) throws instead of leaving a stale column.
+- Defaults: `stt_reltol/abstol = max(ode tol, 1e-8)`, `δ_bounds = Δ_bounds`,
+  `tr_shape_bounds = (1e-3, 1e3)` (to revisit with the pendulum benchmark in step 5).
+- The algorithm kwargs and struct fields (`trust_region_type`, `δ_bounds`, `tr_shape_bounds`,
+  `tr_u_rows`) were added in step 3, since the trust-region logic reads them;
+  `build_trust_regions` validates them for both algorithms. The mode is stored once, as
+  `algo.tr.Δ_type == :StateDependent`. Until step 4, `solve!` errors in this mode.
+- `tr_u_rows` also works in uniform mode. It is implemented with `NaN` radii (the existing
+  unused-slot marker), so every predicate, the dual bound and `trust_region_active` skip those
+  rows; `add_control_trust_region!` switches to a `[k, i]` `SparseAxisArray` only when a `NaN`
+  is present, so unmasked uniform runs build the same constraints as before.
+- In state-dependent mode, column `N` of `tr_u` is `NaN` (unused).
+- `show(::SCvxStar)` no longer fails when `w` is still `nothing` (pre-existing bug).
+- Uniform-mode regression: iterate histories (`x`, `u`, references, `Δ`, `tr_u.Δ`, TR-active
+  flag at every iteration) of 23 existing test files are bit-identical before/after step 3.
 
 **4. Algorithms (`src/algorithms/scvxstar.jl`, `src/algorithms/scvx.jl`; flag reset also in `fixedtrw.jl`, `proxlinear.jl`)**
 - New kwargs: `trust_region_type::Symbol = :uniform` (or `:state_dependent`), `δ_bounds`,
