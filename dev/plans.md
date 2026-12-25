@@ -4,14 +4,15 @@
 
 - Rebased onto `main` @ `d6f8c66`, then the original 7 commits were squashed into 2. The CUT
   add/remove is gone; authorship and dates are kept. The pre-squash history is in the local
-  branch `backup/19-pre-squash`. **Not pushed**: the remote still has the old history, so the
-  next push needs `git push --force-with-lease`.
+  branch `backup/19-pre-squash`. Force-pushed on 2026-12-25 (remote = `b125ee6` at that time).
 - Commits on top of `main`:
   - `Move dynamics into src/dynamics/`
   - `Add ForwardDiff-through-ODE STM utilities (naive & slow)`: `get_stm_x_adode`,
     `get_stm_u_adode`, `get_stm_adode` in `src/dynamics/stm_utils.jl`, tests, `DiffResults` dep.
   - Step 0 (below): unused tuple cache methods removed; `get_stt_adode` oracle added.
   - Step 1 (below): STT variational equations (`src/dynamics/stt.jl`, `test/test_stt.jl`).
+  - Review fixes for steps 0–1.
+- **Next: step 2.** See "Handoff notes" at the end of this file.
 - `TrustRegions` (on `main`) has an unused `:StateDependent` tag; steps 3–4 will take it over.
 
 ---
@@ -268,4 +269,32 @@ testing: every injected bug was caught except a j↔l swap of Ψ, which no test 
 | `get_stt_adode` ignores `params.u` | Documented |
 | Missing tests: time-dependent eom, `nu = 0`, `EnsembleThreads` | Added (`test_stt_time_dependent_nu0_threads`) |
 | `promote_type` fails for an untyped `u = []` | Not fixed (SCPLib always builds `Float64` control buffers) |
+
+### Handoff notes (for whoever picks up step 2)
+
+- **Workflow the user asked for:** for each step, implement it, commit it, then run an
+  adversarial review (a fresh agent given the code and spec, not your conclusions). Fix the
+  findings, commit, and record the disposition in this file. Don't push; the user pushes.
+- **Running tests:** run from `test/` with `julia --project=.. runtests.jl`, which takes about
+  6 min in total. A single file:
+  `julia --project=.. -e 'using Test; include("../src/SCPLib.jl"); verbosity=0; get_plot=false; include("test_stt.jl")'`.
+  Filter out the `Replacing docs` warnings. The first load compiles for about 1–2 min. The STT
+  tests take about 35 s cold, most of it compiling nested duals.
+- **Julia closure-capture trap (hit 3 times so far):** if a closure assigns a name that is also a
+  local of the enclosing function (`res = …`, or `(; params, u) = pu`), it overwrites that local
+  (boxed capture). Use distinct names inside closures.
+- **Where step 2 hooks in:**
+  - `get_trajectory_augmented` (`src/continuous_problem.jl` ~L110) shows the ensemble
+    `prob_func` pattern to copy for the Ψ pass.
+  - `set_linearized_constraints!` (`src/nlconstraints.jl` ~L56) is where
+    `set_nonlinearity_index!` gets called when `prob.compute_nonlinearity_index` is on.
+  - `MultipleShootingCache` is in `src/linearization.jl`.
+  - The STT API is `get_continuous_stt_eom(eom, nx, nu; inplace)`,
+    `init_continuous_stt_state` and `unpack_continuous_stt_state -> (x, Φ, Ψ)`, with
+    `Φ[:,1:nx] = Φ_A` and `Φ[:,nx+1:end] = Φ_B`.
+  - Out-of-place `eom` is passed to `ContinuousProblem` as its positional `eom!` argument (see
+    `examples/cr3bp/ex_scvxstar_oop_dynamics.jl`); `get_continuous_stt_eom` already handles both
+    forms.
+- **Cost:** the STT pass is about 15× the STM pass per segment (see step 1), so give it its own
+  tolerances (`stt_reltol`, `stt_abstol`; choice 7).
 
