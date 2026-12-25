@@ -519,8 +519,9 @@ end
 
 True when every trust-region radius (state, and control if used) is already at its lower bound
 `Δ_bounds[1]`, so a rejected step cannot shrink the subproblem any further.
-`NaN` radii (unused slots) are ignored. In state-dependent mode, also true when `δ_s` is at the
-lower end of `effective_scale_bounds(algo)` (`δ_bounds[1]`, or where every radius is at `Δ_min`).
+`NaN` radii (unused slots) are ignored. In state-dependent mode, also true when `δ_s` is at or
+below the lower end of `effective_scale_bounds(algo)` (`δ_bounds[1]`, or where every radius is at
+`Δ_min`), or when that range is a single point (every `δ_s` gives the same radii).
 """
 function trust_region_at_lower_bound(algo::SCPAlgorithm)
     # state-dependent: δ_s cannot shrink further, or shrinking it no longer moves any radius
@@ -800,8 +801,9 @@ end
 
 """
 Whether every trust-region radius (state, and control if used) is at its upper bound
-`Δ_bounds[2]`; `NaN` radii are ignored. In state-dependent mode, also true when `δ_s` is at the
-upper end of `effective_scale_bounds(algo)` (`δ_bounds[2]`, or where every radius is at `Δ_max`).
+`Δ_bounds[2]`; `NaN` radii are ignored. In state-dependent mode, also true when `δ_s` is at or
+above the upper end of `effective_scale_bounds(algo)` (`δ_bounds[2]`, or where every radius is at
+`Δ_max`), or when that range is a single point.
 """
 function trust_region_at_ceiling(algo::SCPAlgorithm)
     if state_dependent_trust_region(algo)

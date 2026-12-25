@@ -128,7 +128,8 @@ for (mode, color) in ((:uniform, :steelblue), (:state_dependent, :darkorange))
     trs = mode == :uniform ? [Δ[1, 1] for Δ in sol.info[:Δ]] : sol.info[:δ_s]
     scatterlines!(ax_δ, its, trs, color = color, markersize = 5, label = String(mode))
 end
-axislegend(ax_δ; position = :rb)
+axislegend(ax_δ; position = :lb)
+axislegend(ax_χ; position = :rt)
 
 # shape of the radii: spread between the largest and smallest radius at each node
 ax_s = Axis(fig[2, 4]; xlabel = "Time", ylabel = "max/min radius at node", yscale = log10)

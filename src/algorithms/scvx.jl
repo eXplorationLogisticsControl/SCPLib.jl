@@ -217,7 +217,8 @@ Solve non-convex OCP with SCvx algorithm
   certifying the reference as stationary
 - `tol_tr_dual::Float64`: tolerance of the dual test on the trust-region (default `tol_opt`). A step
   on the trust-region boundary still counts as not bounded by it when the trust-region multipliers
-  bound the extra model decrease available up to `Δ_bounds[2]` by `tol_tr_dual`
+  bound the extra model decrease available up to `Δ_bounds[2]` (state-dependent mode: the per-entry
+  `trust_region_ceiling`) by `tol_tr_dual`
   (see `trust_region_dual_bound`); `tol_tr_dual ≤ 0` keeps the purely geometric test
 - `small_step_convergence::Bool`: also return `:Optimal` on an accepted step that is bounded by the
   trust-region when `|ΔJ| ≤ tol_opt`, `ΔL ≤ tol_opt` and `χ ≤ tol_feas`. This is a small-step

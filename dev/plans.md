@@ -348,6 +348,26 @@ CR3BP benchmark numbers. Mutation testing: 18 mutants, 4 survived (M2, M3/M3b, M
 | Test gap: the log check would not see a wrong δ_s column (M8) | Fixed: checks the printed value (`Δ0 = 0.37` → `3.70e-01` in the trust-region column). Kills M8 |
 | Nit: SCvx*'s `ng`/`nh` asserts ran before the flag reset | Fixed (reset first). A mid-solve error still leaves the flag set until the next `solve!` resets it; accepted |
 
+### Adversarial review of step 6 (docs, example) (2026-12-25): disposition
+
+The reviewer re-ran the example (19 vs 45 iterations, same J, byte-identical figure), both
+benchmarks, and the docs build (only the known `example_hypersensitive.md` warnings), and checked
+the formulas, the settings table, outputs, hooks, the STT size/cost ratio (13.7× measured) and the
+post-`4aa6542` docstrings against the code.
+
+| Finding | Disposition |
+|---|---|
+| Cost section quoted the benchmark's 16 vs 45 iterations as "the transfer below" (the example, at tighter tolerances, gives 19 vs 45) | Fixed: benchmark tolerances named, example's 19 vs 45 added |
+| "Slower than uniform" understated the pendulum (0 of 16 SD runs converge; uniform 14 of 16); "narrower bounds reduce the effect" overstated | Fixed: numbers stated, "help in some cases but not all" |
+| "Velocity radii sit at Δ_max" — they dip to ≈ 4 mid-transfer | Fixed |
+| "Shrink by about an order of magnitude" — the minimum position radius drops ≈ 30× | Fixed |
+| `eom_stt!` keyword not mentioned; "ν always from ForwardDiff" | Fixed |
+| Forward-backward with `SCvxStar(...; shooting_method = :forwardbackward)` is rejected at construction, not at `solve!` | Fixed |
+| "exactly as the uniform radius is updated" | Reworded ("with the refinements below") |
+| Example: the δ_s/Δ legend hid the uniform tail; the χ panel had no legend | Fixed (legends moved/added, figure regenerated) |
+| At-bound/ceiling docstrings said "at the end" (code: at or beyond, or a single-point range) | Fixed |
+| `tol_tr_dual` docstrings said "up to `Δ_bounds[2]`" (state-dependent: per-entry ceiling) | Fixed |
+
 ### Later (out of scope for v1)
 - Impulsive / mixed problems: second-order terms through the impulse map (`Φ_A ⋅ B(u)`).
 - Forward-backward shooting.
