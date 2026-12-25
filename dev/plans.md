@@ -1,28 +1,239 @@
-Spec out for SCvx
- 
-- dyad for gnc sim?
+# Branch `19-state-dependent-trust-region` (issue #19)
 
-- end to end support with AD, for eg with nonlinear constraints, objective function…
-- Input should just be eom, nx, nu
-- Work either concatenated xu 
-- convex constraints added after fact outside
-- Impulsive & continuous as separate problem function
+## Status w.r.t. `main` (2026-12-25)
 
-SeqCvx
+- Rebased onto `main` @ `d6f8c66`, then the original 7 commits were squashed into 2. The CUT
+  add/remove is gone; authorship and dates are kept. The pre-squash history is in the local
+  branch `backup/19-pre-squash`. **Not pushed**: the remote still has the old history, so the
+  next push needs `git push --force-with-lease`.
+- Commits on top of `main`:
+  - `Move dynamics into src/dynamics/`
+  - `Add ForwardDiff-through-ODE STM utilities (naive & slow)`: `get_stm_x_adode`,
+    `get_stm_u_adode`, `get_stm_adode` in `src/dynamics/stm_utils.jl`, tests, `DiffResults` dep.
+  - Step 0 (below): unused tuple cache methods removed; `get_stt_adode` oracle added.
+- `TrustRegions` (on `main`) has an unused `:StateDependent` tag; steps 3–4 will take it over.
 
-function eom!(dx, x, augmented_p, t)
-end
+---
 
-# initialize model
-prob = Problem(
-- eom!
-- objective::Function
-- N::Int
-- nx
-- nu
-- g_nl
-- h_nl
-)
+## Plan: state-dependent trust region (Bernardini, Baresi & Armellin 2024)
 
-# append convex constraints 
-@constraint(prob.model, prob.mode[:x] <= …)
+### The method in one page
+
+For each shooting segment `k`, with the decision variables entering it written `z = [x_k; u_k]`
+(`n = nx + nu`), take the second-order expansion of the segment end state `x_{k+1}(z)`:
+
+- first order: `Φ[i,j] = ∂x_{k+1,i}/∂z_j` (`nx × n`, i.e. `[Φ_A Φ_B]`, which SCPLib already computes)
+- second order: `Ψ[i,j,l] = ∂²x_{k+1,i}/∂z_j∂z_l` (`nx × n × n`, the state-transition tensor, STT).
+  This is the full second derivative, not a DA polynomial coefficient (that would carry a ½ on the
+  diagonal terms).
+
+Nonlinearity index of variable `j` at node `k` (paper Eq. (28)/(30)):
+
+    ν[k,j] = Σ_i Σ_l |Ψ[i,j,l]|  /  Σ_i |Φ[i,j]|
+
+State-dependent radius (Eqs. (31)–(35)): `Δ[j,k] = δ_s / ν[k,j]`. `δ_s` is **one** scalar (the
+largest nonlinearity accepted), shared by the state and σ trust regions, and replaces the scalar
+`Δ` of the standard adaptive trust region. The ρ-test shrinks or expands `δ_s` exactly as SCPLib
+scales `Δ` today (Algorithm 1). The *shape* `1/ν` is recomputed only when the reference changes,
+i.e. on every relinearization.
+
+### Decisions (agreed 2026-12-25)
+
+| Topic | Decision |
+|---|---|
+| Second-order sensitivities | STT variational equations (ForwardDiff Hessian of `f` by default; user-supplied option later) |
+| Problem types | `ContinuousProblem` with `shooting_method = :multiple` only. Impulsive/mixed/forward-backward later |
+| Variables | States `x` always. Controls `u` too when `use_trustregion_control = true` (covers σ when it is a control column, as in the paper), restricted to selected rows (see 5 below) |
+| Algorithms | `SCvxStar` and `SCvx` (both go through `trust_region.jl`) |
+
+### Design choices (revised after the adversarial review; flag if you disagree)
+
+1. **Literal Eq. (28).** The numerator sums `|Ψ[i,j,l]|` over *all* `l`. The denominator is the
+   entry-wise 1-norm `Σ_i |Φ[i,j]|`. The reviewer confirmed both readings against the paper.
+2. **Two-sided bounded shape.** Use `shape[j,k] = clamp(1/ν[k,j], r_min, r_max)`:
+   - `ν = 0` (linear dependence), and `0/0` (a variable that does not enter the segment), give `r_max`.
+   - `ν = Inf` (zero first-order sensitivity with non-zero curvature) gives `r_min`, with a
+     one-time warning.
+   - Any other non-finite value is an error. **`NaN` must never reach `Δ`**: it is the
+     mixed-problem "unused slot" marker.
+
+   The upper bound keeps `δ_s → 0` shrinking every radius. The lower bound stops one degenerate
+   column from freezing a variable. Example: the pendulum starts at the equilibrium with `u = 0`,
+   so `∂x/∂σ = 0` while `∂²x/∂σ∂·` is not. Because σ is tied across segments, freezing it in one
+   segment would freeze it everywhere. Bounding the shape on both sides also keeps the
+   per-iteration norms uniformly equivalent, which the SCvx/SCvx* convergence argument needs.
+   New kwargs: `tr_shape_bounds = (r_min, r_max)`.
+3. **`δ_s` has its own bounds**, `δ_bounds`, separate from the radius bounds `Δ_bounds`; they
+   are in different units. Radii are `Δ = clamp.(δ_s .* shape, Δ_bounds...)`.
+   - At the ceiling: `δ_s ≥ δ_max` **or** every used radius `≥ Δ_max`.
+   - At the lower bound: `δ_s ≤ δ_min` **or** every used radius `≤ Δ_min`.
+
+   Without the "or" clauses, an expand (or shrink) that only moves `δ_s` inside the clamp
+   re-solves the identical subproblem many times.
+4. **One `δ_s`** for both `tr` and `tr_u`, as in the paper's Eqs. (33)–(35). In this mode `Δ0` is
+   the initial `δ_s`, and `Δ0_u` is ignored with a warning if set. A Vector or Matrix `Δ0` is
+   rejected. In this mode the `Δ0` default becomes the paper's `1.0`.
+5. **Control-row mask.** The paper bounds the states and σ, not the thrust. Add
+   `tr_u_rows::Union{Nothing,Vector{Int}}` (default `nothing`, meaning all rows). Constraints are
+   built only for the selected rows, never by passing `Inf`. In state-dependent mode, with
+   `use_trustregion_control = false` and `nu > 0`, warn that u (and σ) are unbounded.
+6. **Last node `N`.** `x_N` has no outgoing segment: it enters the dynamics constraint only
+   linearly. It copies node `N-1`'s shape. `tr_u` column `N` is never used (u has `N-1` columns),
+   so no rule applies there.
+7. **A separate Ψ pass; Φ unchanged.** In state-dependent mode the existing first-order
+   propagation (`eom_aug!`, with any user-supplied analytic Jacobians) runs unchanged. On reference
+   updates only, an *additional* STT propagation gives Ψ. Reasons:
+   - The linearization is identical in both modes, so a `shape ≡ 1` run can reproduce uniform
+     mode exactly (the invariance test).
+   - User `eom_aug!` paths are not bypassed.
+   - The big Ψ block cannot tighten the step size of the Φ propagation. The Ψ pass gets its own
+     looser tolerances (`stt_reltol`, `stt_abstol`), since the shape is a heuristic.
+
+   The cost is one extra propagation per accepted step.
+8. **Flag lifecycle.** Every `solve!` (all four algorithms) sets
+   `prob.compute_nonlinearity_index` explicitly on entry: `true` only for SCvx/SCvx* in
+   state-dependent mode, `false` otherwise. This keeps the flag from leaking into a later solve
+   with another algorithm. The exported `get_trajectory_augmented` keeps its current return layout.
+9. **Units / mesh caveats (documented, not solved).**
+   - `ν[k,j]` has units `1/[z_l]` summed over mixed `l`, so nondimensionalize the variables.
+   - `ν` depends on segment length, so clustered meshes get larger radii where nodes are dense.
+   - σ tied across segments effectively takes the smallest radius over all segments.
+   - Only dynamics drive `ν`; `g_noncvx`/`h_noncvx` nonlinearity is ignored in v1.
+
+### Implementation steps
+
+**0. Branch cleanup** ✅
+- Squash away the CUT add/remove (done, see status).
+- Delete the unused `stms::Vector{Tuple}` cache methods in `src/linearization.jl`: buggy, and
+  they did not dispatch.
+- Add `get_stt_adode` (nested ForwardDiff through the solve) in `stm_utils.jl` as a **test
+  oracle** for the STT. Test it against the first-order helper and central differences of `Φ`.
+
+**1. STT variational equations (`src/dynamics/stt.jl`)**
+- `get_continuous_stt_eom(eom, nx, nu)` returns `eom_stt!(dy, y, p, t)` with
+  `y = [x; vec(Φ); vec(Ψ)]`, `Φ` (`nx×n`), `Ψ` (`nx×n×n`), `p = (; params, u)`. It supports
+  in-place `eom!(dx, x, p, t)` and out-of-place `eom(x, p, t)`. With `y_aug = [x; u]` and `u' = 0`:
+
+      Φ' = F_y Φ_y = f_x Φ + [0 f_u]
+      Ψ'[i,a,b] = Σ_α f_x[i,α] Ψ[α,a,b] + Σ_{α,β} F_yy[i,α,β] Φ_y[α,a] Φ_y[β,b]
+
+  Here `F_y = [f_x f_u]`, `Φ_y = [Φ; 0 I]`, initial `Φ = [I 0]`, `Ψ = 0`. ForwardDiff
+  (Jacobian of the Jacobian) gives `F_yy`. Work buffers take the dual eltype, and the closure
+  captures no shared buffers, so it is safe with `EnsembleThreads`.
+- `init_continuous_stt_state(x0, nx, nu)` and `unpack_continuous_stt_state(y, nx, nu) -> (x, Φ, Ψ)`.
+- Tests compare the equations against the `get_stt_adode` oracle and the existing STM path. The
+  test dynamics have the control inside `cos` plus a time-dilation control, so the `f_xu`, `f_uu`
+  and σ-cross blocks of `F_yy` are all non-zero.
+
+**2. Linearization cache and the Ψ pass (`src/linearization.jl`, `src/continuous_problem.jl`, `src/nlconstraints.jl`)**
+- `MultipleShootingCache`: add `ν::Union{Nothing,Matrix{Float64}}` (`(nx+nu) × (N-1)`).
+- `ContinuousProblem`: add fields `eom_stt!` (kwarg, built lazily by `get_continuous_stt_eom`),
+  `stt_reltol`, `stt_abstol` and `compute_nonlinearity_index::Bool = false`.
+- New public `set_nonlinearity_index!(prob, x_ref, u_ref)`:
+  - fill `lincache.ν` with `NaN`;
+  - run the ensemble STT propagation (same `prob_func` pattern as `get_trajectory_augmented`);
+  - write `ν[:,k] = nonlinearity_index(Φ, Ψ)`.
+
+  Call it from `set_linearized_constraints!` when the flag is on. User overrides of
+  `set_dynamics_cache!`/`set_linearized_constraints!` can call it themselves. After
+  relinearization, `solve!` errors if `ν` still holds `NaN` (catches a stale or missing `ν`).
+- New pure function `nonlinearity_index(Φ, Ψ) -> Vector` (Eq. (28)), unit-tested on its own,
+  including the `0/0` and `x/0` columns.
+
+**3. Trust-region struct and logic (`src/trust_region.jl`)**
+- `TrustRegions`: add `δ_s::Float64` and `shape::Matrix{Float64}`, plus an outer
+  `TrustRegions(Δ, Δ_type)` constructor so the existing outer constructors keep working.
+  Repurpose `:StateDependent`, and drop the unused `x_dependent` flag of the matrix constructor.
+- `set_trust_region_shape!(algo, prob)`:
+  - build `shape` for `tr` (rows `1:nx` of `ν`, node-`N` rule) and for `tr_u` (rows `nx+1:end`,
+    masked by `tr_u_rows`);
+  - refresh `Δ` by **allocating a new matrix** (`solution.info[:Δ]` pushes by reference).
+- Make these mode-aware:
+  - `update_trust_region!`: scale `δ_s` within `δ_bounds`, refresh `Δ`, and return whether any
+    radius changed.
+  - `clamp_trust_region!`, `trust_region_at_lower_bound`, `trust_region_at_ceiling`: use the
+    "or" definitions in 3 above.
+  - `trust_region_dual_bound`: per-entry ceiling `clamp(δ_max * shape, Δ_bounds...)`.
+  - `add_control_trust_region!`: only the `tr_u_rows`.
+  - `ensure_trust_region_control!`: build the state-dependent `tr_u` in this mode.
+  - `Base.show` of `TrustRegions` and of both algorithms (they print `tr.Δ[1,1]`): print the mode
+    and `δ_s`.
+- Uniform mode must produce identical iterate histories (see tests).
+
+**4. Algorithms (`src/algorithms/scvxstar.jl`, `src/algorithms/scvx.jl`; flag reset also in `fixedtrw.jl`, `proxlinear.jl`)**
+- New kwargs: `trust_region_type::Symbol = :uniform` (or `:state_dependent`), `δ_bounds`,
+  `tr_shape_bounds`, `tr_u_rows`.
+- In `solve!`: validate (`ContinuousProblem`, `:multiple`, scalar `Δ0`) and set the flag
+  (choice 8).
+- In the reference-update branch, call `set_trust_region_shape!(algo, prob)` between
+  `set_linearized_constraints!` and `set_trust_region_constraints!` (scvxstar.jl ~L461–462,
+  scvx.jl ~L319–320). The TR-only branch needs no change: the shape is stored and only `δ_s`
+  moves.
+- Iteration printout: show `δ_s` in the Δ column. Also store `solution.info[:δ_s]`.
+
+**5. Tests (`test/`)**
+- `test_stt.jl` (step 1): STT equations vs the oracle, and a layout check that `Φ_A`/`Φ_B` from
+  the STT equal those from `eom_aug!`.
+- `test_nonlinearity_index.jl`:
+  - a linear system gives `ν = 0` and shape `r_max`;
+  - a hand-computed small example;
+  - the `0/0` and `x/0` columns;
+  - the node-`N` rule.
+- `test_trust_region_state_dependent.jl` (unit level, no solver):
+  - `δ_s` scaling and clamping;
+  - at-bound and ceiling predicates, including the clamp-saturated "or" cases;
+  - the dual bound;
+  - `solution.info[:Δ]` entries are distinct objects.
+- Invariance: in state-dependent mode with the shape forced to `≡ 1`, `δ_bounds = Δ_bounds` and
+  `Δ0 = δ_s0`, the iterate history (`x`, `u`, `ρ`, `Δ`) equals uniform mode exactly.
+- Regression: compare uniform-mode iterate histories before and after the change on 2–3 existing
+  tests, not just pass/fail.
+- Flag lifecycle: a state-dependent solve followed by a uniform solve on the same problem. The
+  second solve must not run the STT pass.
+- Pendulum benchmark (paper §4.1, Eq. (36)), fully specified:
+  - dynamics `θ' = σψ`, `ψ' = σ(-sin θ + 0.5u)` on `τ ∈ [0,1]`, `g/l = 1`, `T_max = 0.5`;
+  - boundary conditions `(0,0) → (π,0)`, `|u| ≤ 1`;
+  - objective `σ Σ ũ_k` with slack `|u_k| ≤ ũ_k ≤ 1` (in a linearized form for the free-time case);
+  - initial guess: linear states, `u = 0`, `σ = 5π`; N = 100; Clarabel;
+  - paper settings: `rhos = (0, 0.25, 0.9)`, `alphas = (2, 2)`, `δ_s0 = 1`.
+
+  Checks:
+  - the free-time case converges with cost ≈ 4.53 (loose, since the paper uses a different SCvx
+    variant);
+  - the fixed-time case (`σ = 5π`) is compared against SCPLib's own uniform-mode result;
+  - record iteration counts for uniform vs state-dependent mode, over a sweep of initial `Δ0`
+    (the paper's Table 2 shows uniform mode failing for some Δ).
+- Benchmark gate (not a CI test): CR3BP with N = 100, wall-time of state-dependent vs uniform
+  mode, reported in the PR.
+
+**6. Docs and examples**
+- Docs page `docs/src/advanced/state_dependent_trust_region.md`: method, kwargs, supported
+  problems, and the caveats in choice 9.
+- Example: CR3BP transfer in state-dependent vs uniform mode, plotting radii along the trajectory
+  (cf. paper Figs. 13, 18).
+
+### Later (out of scope for v1)
+- Impulsive / mixed problems: second-order terms through the impulse map (`Φ_A ⋅ B(u)`).
+- Forward-backward shooting.
+- `ν` contributions from `g_noncvx` / `h_noncvx`.
+- User-supplied analytic `f_yy`; exploiting STT symmetry (`Ψ[i,a,b] = Ψ[i,b,a]`).
+- Per-variable scaling of `ν`.
+- `FixedTRW` with fixed `δ_s`.
+
+### Adversarial review of the plan (2026-12-25): disposition
+
+| Finding | Disposition |
+|---|---|
+| B1 `ν = Inf` / NaN (zero Φ column with non-zero Ψ) freezes the variable; NaN is the mixed-problem marker | Accepted → choice 2 (two-sided clamp, warn on Inf, never NaN) |
+| B2 Pendulum test underspecified; 4.534 is the free-time value | Accepted → step 5 pendulum spec |
+| B3 at-ceiling/at-lower-bound on `δ_s` alone repeats identical solves; δ_s and Δ share bounds | Accepted → choice 3 (`δ_bounds`, "or" predicates) |
+| S1 paper uses one `δ_s` for z and σ | Accepted → choice 4 |
+| S2 paper bounds σ but not thrust; `use_trustregion_control` is all-or-nothing | Accepted → choice 5 (`tr_u_rows`) |
+| S3 the prob flag leaks into later solves | Accepted → choice 8 |
+| S4 AD-built STT breaks out-of-place `eom`, bypasses user `eom_aug!`, nested-AD buffer eltype | Accepted → choice 7 (separate Ψ pass) + step 1 (in-place and out-of-place, dual-eltype buffers). Kept the STT equations, not FD of `eom_aug!` (agreed decision) |
+| S5 STT cost; tolerance on big Ψ also perturbs Φ; thread safety | Accepted → choice 7 (own tolerances), benchmark gate, no shared buffers |
+| S6 `ensure_trust_region_control!` builds a uniform `tr_u` | Accepted → step 3 |
+| S7 stale `ν` undetected; overrides need a public hook | Accepted → step 2 (NaN-fill, `set_nonlinearity_index!`) |
+| S8 `solution.info[:Δ]` aliasing | Accepted → step 3 (allocate) + test |
+| S9 test gaps (linear-in-u dynamics, symmetry check weak, no layout/invariance tests) | Accepted → steps 1 and 5 |
+| Nits (line refs, algorithm `show`, outer constructor, `δ_s` default, docs caveats, `tr_u` column N) | Accepted → folded in above |
