@@ -111,6 +111,29 @@ function test_sdtr_invariance()
 end
 
 
+"""
+Radii of the trust-region constraints currently in the model: `Δ = -(c_lb + c_ub)/2` from the
+constants of `-(x - x_ref) ≤ Δ` and `x - x_ref ≤ Δ` (no need to know `x_ref`)
+"""
+function model_state_radii(prob)
+    m = prob.model
+    rad(k) = -(constant.(constraint_object(m[:constraint_trust_region_x_lb][k]).func) .+
+               constant.(constraint_object(m[:constraint_trust_region_x_ub][k]).func)) ./ 2
+    return reduce(hcat, [rad(k) for k in 1:prob.N])
+end
+
+"""Radius of control row `i` at node `k` in the model (masked control trust region, `[k, i]` constraints)"""
+function model_control_radius(prob, k, i)
+    m = prob.model
+    c_lb = constant(constraint_object(m[:constraint_trust_region_u_lb][k, i]).func)
+    c_ub = constant(constraint_object(m[:constraint_trust_region_u_ub][k, i]).func)
+    # scalar constraints are normalized to `a u ≤ rhs`: rhs_lb = Δ - u_ref, rhs_ub = Δ + u_ref
+    s_lb = constraint_object(m[:constraint_trust_region_u_lb][k, i]).set.upper
+    s_ub = constraint_object(m[:constraint_trust_region_u_ub][k, i]).set.upper
+    return (s_lb + s_ub - c_lb - c_ub) / 2
+end
+
+
 """`solution.info` holds what was used at each iteration (no aliasing), and `info[:δ_s]` its δ_s"""
 function test_sdtr_solution_info()
     N = 30
@@ -119,8 +142,20 @@ function test_sdtr_solution_info()
         algo = make((; trust_region_type = :state_dependent, use_trustregion_control = true, tr_u_rows = [3], Δ0 = 0.5))
         snapshots = Any[]       # deep copies of info[:Δ] and info[:δ_s] at every callback
         shape_ok = Bool[]
+        model_ok = Bool[]
+        fresh_ok = Bool[]
         cb = function (algo, solution, it, J0, χ)
             push!(snapshots, deepcopy((solution.info[:Δ], solution.info[:δ_s])))
+            # the subproblem just solved used the radii stored for this iteration ...
+            Δ_used = solution.info[:Δ][end]
+            push!(model_ok, isapprox(model_state_radii(prob), Δ_used; rtol = 1e-12, atol = 1e-12) &&
+                            isapprox(model_control_radius(prob, 2, 3),
+                                     clamp(solution.info[:δ_s][end] * algo.tr_u.shape[3, 2], algo.Δ_bounds...); rtol = 1e-12))
+            # ... and the shape is the one of the current reference's ν (refreshed on relinearization)
+            ν = prob.lincache.ν
+            shape_x = [SCPLib.trust_region_shape_entry(ν[i, min(k, N - 1)], algo.tr_shape_bounds...) for i in 1:3, k in 1:N]
+            shape_σ = [SCPLib.trust_region_shape_entry(ν[3 + 3, k], algo.tr_shape_bounds...) for k in 1:N-1]
+            push!(fresh_ok, algo.tr.shape == shape_x && algo.tr_u.shape[3, 1:N-1] == shape_σ)
             push!(shape_ok, algo.tr.Δ == clamp.(algo.tr.δ_s .* algo.tr.shape, algo.Δ_bounds...) &&
                             isequal(algo.tr_u.Δ, clamp.(algo.tr_u.δ_s .* algo.tr_u.shape, algo.Δ_bounds...)) &&
                             algo.tr.δ_s == algo.tr_u.δ_s)
@@ -131,6 +166,8 @@ function test_sdtr_solution_info()
         # entries pushed earlier are never modified by later iterations
         @test all(isequal(Δs, sol.info[:Δ][1:length(Δs)]) && δs == sol.info[:δ_s][1:length(δs)] for (Δs, δs) in snapshots)
         @test all(shape_ok)
+        @test all(model_ok)
+        @test all(fresh_ok)
         # each stored radius matrix is δ_s times a shape within tr_shape_bounds, clamped to Δ_bounds
         r_min, r_max = algo.tr_shape_bounds
         @test all(all(algo.Δ_bounds[1] .<= Δ .<= algo.Δ_bounds[2]) for Δ in sol.info[:Δ])
@@ -203,14 +240,26 @@ function test_sdtr_solve_validation_and_flag()
         read(path, String)
     end
     @test occursin("δ_s", out) && occursin("state-dependent", out)
+    # the trust-region column shows δ_s (0.37, unchanged by the shape refresh), not a radius
+    out2 = mktemp() do path, io
+        redirect_stdout(io) do
+            SCPLib.solve!(sd(Δ0 = 0.37, use_trustregion_control = true, tr_u_rows = [3]), prob, copy(x_ref), copy(u_ref);
+                          verbosity = 1, maxiter = 1)
+        end
+        close(io)
+        read(path, String)
+    end
+    row = only(filter(l -> startswith(l, "   1 |"), split(out2, '\n')))
+    @test strip(split(row, '|')[7]) == "3.70e-01"
 end
 
 
 """
 Pendulum benchmark (paper §4.1), N = 100, paper settings (`rhos = (0, 0.25, 0.9)`, `alphas = (2, 2)`,
-`δ_s0 = 1`, control trust region on σ only). This only checks that the state-dependent mode reaches
-a feasible swing-up with a sensible cost: with SCPLib's SCvx/SCvx* it does not converge as fast as
-the paper reports (see `dev/plans.md`, step 5, and `dev/benchmarks/pendulum_sdtr.jl`).
+`δ_s0 = 1`, control trust region on σ only). In state-dependent mode SCPLib's SCvx/SCvx* do not
+converge on this problem (they creep with ρ inside the "keep" band until `maxiter`; see
+"Step 5 benchmark findings" in `dev/plans.md` and `dev/benchmarks/pendulum_sdtr.jl`), so this
+checks a feasible swing-up with a sensible cost, and marks convergence as `@test_broken`.
 """
 function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
     N = 100
@@ -232,6 +281,7 @@ function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
     sol_s = SCPLib.solve!(SCPLib.SCvx(3, N; paper..., Δ0 = 0.1, trust_region_type = :state_dependent), prob_s, x_ref, u_ref;
                           verbosity, maxiter = 150, tol_opt = 1e-6)
     @test sol_s.status in (:Optimal, :Feasible)
+    @test_broken sol_s.status == :Optimal       # known: does not converge in 150 iterations
     check_swingup(prob_s, sol_s)
     @test abs(sol_s.info[:J0][end] - sol_u.info[:J0][end]) <= 0.05
 
@@ -240,6 +290,7 @@ function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
     sol_f = SCPLib.solve!(SCPLib.SCvxStar(3, N; paper..., Δ0 = 1.0, trust_region_type = :state_dependent), prob_f, x_ref, u_ref;
                           verbosity, maxiter = 150, tol_opt = 1e-6)
     @test sol_f.status in (:Optimal, :Feasible)
+    @test_broken sol_f.status == :Optimal       # known: does not converge in 150 iterations
     check_swingup(prob_f, sol_f)
     @test 4.3 <= sol_f.info[:J0][end] <= 4.7
     @test all(sol_f.u[3, :] .≈ sol_f.u[3, 1]) && sol_f.u[3, 1] > 0

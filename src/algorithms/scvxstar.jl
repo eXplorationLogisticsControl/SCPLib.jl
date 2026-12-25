@@ -395,10 +395,10 @@ function solve!(
     tol_tr_dual::Float64 = tol_opt,
     small_step_convergence::Bool = false,
 )
-    @assert prob.ng == length(algo.λ) "Number of non-convex equality constraints mismatch between problem and algorithm"
-    @assert prob.nh == length(algo.μ) "Number of non-convex inequality constraints mismatch between problem and algorithm"
     # validates the state-dependent mode and sets the nonlinearity-index flag of `prob` (both modes)
     prepare_trust_region_mode!(algo, prob; verbosity = verbosity)
+    @assert prob.ng == length(algo.λ) "Number of non-convex equality constraints mismatch between problem and algorithm"
+    @assert prob.nh == length(algo.μ) "Number of non-convex inequality constraints mismatch between problem and algorithm"
     ensure_trust_region_control!(algo, prob)
     clamp_trust_region!(algo)
     if algo.use_trustregion_control

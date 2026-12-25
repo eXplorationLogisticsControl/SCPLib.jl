@@ -208,20 +208,21 @@ function test_sdtr_update()
     SCPLib.clamp_trust_region!(algo)
     @test algo.tr.δ_s == 1e-3
 
-    # saturated ceiling: every radius at Δ_max although δ_s < δ_max. δ_s is kept at the
-    # effective upper end Δ_max / max(shape) = 0.5, so a shrink moves the radii at once
+    # saturated ceiling: every radius at Δ_max although δ_s < δ_max. δ_s itself is kept (it is
+    # above the effective upper end Δ_max / max(shape) = 0.5); a shrink starts from 0.5, so it
+    # moves the radii at once
     prob.lincache.ν = zeros(5, 3)                           # shape = r_max = 10 everywhere
     algo_c = sdtr_algo(Δ0 = 1.0)
     SCPLib.set_trust_region_shape!(algo_c, prob)
     @test all(==(5.0), algo_c.tr.Δ)                         # same radii as with δ_s = 1
     @test SCPLib.effective_scale_bounds(algo_c) == (1e-3, 0.5)
-    @test algo_c.tr.δ_s == 0.5 && algo_c.tr_u.δ_s == 0.5
+    @test algo_c.tr.δ_s == 1.0 && algo_c.tr_u.δ_s == 1.0
     @test SCPLib.trust_region_at_ceiling(algo_c)
     @test !SCPLib.update_trust_region!(algo_c, :expand)
-    @test algo_c.tr.δ_s == 0.5
+    @test algo_c.tr.δ_s == 1.0
     @test !SCPLib.trust_region_at_lower_bound(algo_c)
     @test SCPLib.update_trust_region!(algo_c, :shrink)
-    @test all(==(2.5), algo_c.tr.Δ)
+    @test all(==(2.5), algo_c.tr.Δ) && algo_c.tr.δ_s == 0.25
 
     # same with the SCvx* defaults (Δ_bounds = δ_bounds = (1e-10, 10), shape r_max = 1e3): the
     # first shrink after the shape is set must change the radii
@@ -236,19 +237,40 @@ function test_sdtr_update()
     algo_l = sdtr_algo(Δ0 = 1.0, Δ_bounds = (0.2, 5.0))
     SCPLib.set_trust_region_shape!(algo_l, prob)
     @test all(==(0.2), filter(!isnan, algo_l.tr_u.Δ)) && all(==(0.2), algo_l.tr.Δ)
-    @test algo_l.tr.δ_s == 2.0 > algo_l.δ_bounds[1]          # effective lower end Δ_min / r_min
+    @test algo_l.tr.δ_s == 1.0                              # kept, below the effective lower end 2.0
+    @test SCPLib.effective_scale_bounds(algo_l)[1] == 2.0   # Δ_min / r_min
     @test SCPLib.trust_region_at_lower_bound(algo_l)
     @test !SCPLib.update_trust_region!(algo_l, :shrink)
+    @test algo_l.tr.δ_s == 1.0
     @test !SCPLib.trust_region_at_ceiling(algo_l)
     @test SCPLib.update_trust_region!(algo_l, :expand)
+    @test algo_l.tr.δ_s == 6.0 && all(algo_l.tr.Δ .≈ 0.6)     # from the effective lower end (alphas[2] = 3)
 
     # every δ_s in δ_bounds gives the same radii: δ_s is pinned and nothing moves
     prob.lincache.ν = zeros(5, 3)
     algo_p = sdtr_algo(Δ0 = 3.0, δ_bounds = (1.0, 10.0))     # Δ_max / r_max = 0.5 < δ_min
     SCPLib.set_trust_region_shape!(algo_p, prob)
-    @test SCPLib.effective_scale_bounds(algo_p) == (1.0, 1.0) && algo_p.tr.δ_s == 1.0
+    @test SCPLib.effective_scale_bounds(algo_p) == (1.0, 1.0) && algo_p.tr.δ_s == 3.0
     @test SCPLib.trust_region_at_ceiling(algo_p) && SCPLib.trust_region_at_lower_bound(algo_p)
     @test !SCPLib.update_trust_region!(algo_p, :shrink) && !SCPLib.update_trust_region!(algo_p, :expand)
+
+    # δ_s carries over a shape change: a near-linear reference (shape r_max, every radius at
+    # Δ_max) must not pull δ_s down for the next shape (SCvx* defaults, δ_s0 = 1)
+    algo_k = SCPLib.SCvxStar(2, 4; nu = 3, use_trustregion_control = true, trust_region_type = :state_dependent)
+    prob.lincache.ν = zeros(5, 3)
+    SCPLib.set_trust_region_shape!(algo_k, prob)
+    @test all(==(10.0), algo_k.tr.Δ) && algo_k.tr.δ_s == 1.0
+    prob.lincache.ν = ones(5, 3)                            # shape ≡ 1
+    SCPLib.set_trust_region_shape!(algo_k, prob)
+    @test all(==(1.0), algo_k.tr.Δ) && all(==(1.0), algo_k.tr_u.Δ[:, 1:3])
+    # ... while a shrink at the saturated shape still moves the radii and is kept
+    prob.lincache.ν = zeros(5, 3)
+    SCPLib.set_trust_region_shape!(algo_k, prob)
+    @test SCPLib.update_trust_region!(algo_k, :shrink)
+    @test algo_k.tr.δ_s == 1e-2 / 2 && all(==(5.0), algo_k.tr.Δ)   # from Δ_max / r_max = 1e-2
+    prob.lincache.ν = ones(5, 3)
+    SCPLib.set_trust_region_shape!(algo_k, prob)
+    @test all(==(5e-3), algo_k.tr.Δ)
 
     # shape spread wider than Δ_max/Δ_min leaves a gap in δ_s where no radius moves: one update
     # keeps scaling across it (an identical subproblem would only be rejected again)

@@ -158,9 +158,10 @@ shape: `δ_lo = max(δ_min, min_j Δ_min/shape_j)` (below it every used radius i
 used (non-`NaN`) entries of the state and control shapes. If every `δ_s ∈ δ_bounds` gives the same
 radii, both are pinned to one value in `δ_bounds`.
 
-Keeping `δ_s` in this range means a shrink or expand away from its end always changes some
-radius when the shape spread `r_max/r_min` is at most `Δ_max/Δ_min` (true for the defaults),
-and makes `trust_region_at_lower_bound` / `trust_region_at_ceiling` exact.
+`update_trust_region!` scales `δ_s` within this range, so a shrink or expand away from its end
+always changes some radius when the shape spread `r_max/r_min` is at most `Δ_max/Δ_min` (true for
+the defaults), and `trust_region_at_lower_bound` / `trust_region_at_ceiling` test its ends. `δ_s`
+itself may lie outside the range (it is kept across shape changes); every radius is then saturated.
 """
 function effective_scale_bounds(algo::SCPAlgorithm)
     Δ_min, Δ_max = algo.Δ_bounds
@@ -181,10 +182,17 @@ function effective_scale_bounds(algo::SCPAlgorithm)
 end
 
 
-"""Clamp the state-dependent scale `δ_s` into `effective_scale_bounds(algo)` and refresh the radii"""
+"""
+Clamp the state-dependent scale `δ_s` into `algo.δ_bounds` and refresh the radii.
+
+`δ_s` is not clamped into the narrower `effective_scale_bounds(algo)`: that range depends on the
+shape, which changes on every relinearization, so clamping into it would lose the scale (e.g. a
+near-linear reference, where every radius saturates at `Δ_max`, would pull `δ_s` down for good).
+Outside that range all radii are saturated; `update_trust_region!` and the at-bound predicates
+handle it.
+"""
 function clamp_trust_region_scale!(algo::SCPAlgorithm)
-    δ_lo, δ_hi = effective_scale_bounds(algo)
-    set_trust_region_scale!(algo, clamp(algo.tr.δ_s, δ_lo, δ_hi))
+    set_trust_region_scale!(algo, clamp(algo.tr.δ_s, algo.δ_bounds[1], algo.δ_bounds[2]))
     return
 end
 
@@ -341,7 +349,7 @@ Set the state-dependent trust-region shape from the nonlinearity index `prob.lin
 - Control `u` (if `use_trustregion_control`): column `k < N` from rows `nx+1:end`; rows not in
   `tr_u_rows` and column `N` (u has `N-1` columns) are `NaN` (unused).
 
-`δ_s` is then clamped into `effective_scale_bounds(algo)`; this does not change the radii.
+`δ_s` itself is kept (within `δ_bounds`), so the scale carries over from one shape to the next.
 
 Throws if `ν` is missing or stale (`NaN`): with a user `set_linearized_constraints!` override,
 the override must call `set_nonlinearity_index!`.
@@ -380,8 +388,7 @@ function set_trust_region_shape!(algo::SCPAlgorithm, prob::OptimalControlProblem
         end
         algo.tr_u.shape = shape_u
     end
-    # keep δ_s where it can move a radius under the new shape (the radii are the same as with
-    # the unclamped δ_s, since outside that range they are all saturated); refreshes both
+    # refresh both trust regions with the new shapes (δ_s within δ_bounds, see clamp_trust_region_scale!)
     clamp_trust_region_scale!(algo)
     return
 end
@@ -423,6 +430,8 @@ Apply a trust-region update `action ∈ (:shrink, :expand, :keep)` to `algo.tr` 
 `NaN` radii are left unchanged. In state-dependent mode, the shared scale `δ_s` is scaled
 instead, within `effective_scale_bounds(algo)` (inside `algo.δ_bounds`), repeatedly until some
 radius changes or `δ_s` reaches the end of that range, and the radii are recomputed from the shape.
+A `δ_s` outside that range (all radii saturated) first moves to its near end, which gives the same
+radii; a shrink below (expand above) the range changes nothing and returns `false`.
 Returns `true` if a trust-region radius actually changed.
 """
 function update_trust_region!(algo::SCPAlgorithm, action::Symbol)
@@ -434,11 +443,21 @@ function update_trust_region!(algo::SCPAlgorithm, action::Symbol)
         # relinearization). Only a change of a radius changes the subproblem, so keep scaling
         # until one changes or δ_s reaches the end of the range: re-solving an identical
         # subproblem would only repeat the same step classification
+        # δ_s may lie outside the effective range (it is kept across shape changes, see
+        # clamp_trust_region_scale!): there every radius is saturated, so a shrink starts from the
+        # upper end (and an expand from the lower end) of the range, which gives the same radii
         δ_lo, δ_hi = effective_scale_bounds(algo)
+        δ_s = algo.tr.δ_s
+        if action == :shrink
+            δ_s <= δ_lo && return false         # cannot shrink any radius
+            δ_s = min(δ_s, δ_hi)
+        else
+            δ_s >= δ_hi && return false         # cannot expand any radius
+            δ_s = max(δ_s, δ_lo)
+        end
         Δ_old = algo.tr.Δ
         Δu_old = uses_control_trust_region(algo) ? algo.tr_u.Δ : nothing
         changed = false
-        δ_s = algo.tr.δ_s
         while !changed
             δ_new = action == :shrink ? max(δ_s / algo.alphas[1], δ_lo) : min(δ_s * algo.alphas[2], δ_hi)
             δ_new == δ_s && break       # end of the range (or a unit factor)
@@ -505,8 +524,10 @@ lower end of `effective_scale_bounds(algo)` (`δ_bounds[1]`, or where every radi
 """
 function trust_region_at_lower_bound(algo::SCPAlgorithm)
     # state-dependent: δ_s cannot shrink further, or shrinking it no longer moves any radius
-    if state_dependent_trust_region(algo) && algo.tr.δ_s <= effective_scale_bounds(algo)[1]
-        return true
+    if state_dependent_trust_region(algo)
+        # δ_s acts as if clamped into the effective range (outside it every radius is saturated)
+        δ_lo, δ_hi = effective_scale_bounds(algo)
+        min(algo.tr.δ_s, δ_hi) <= δ_lo && return true
     end
     at_bound = radii_at_lower_bound(algo.tr.Δ, algo.Δ_bounds[1])
     if algo.use_trustregion_control && !isnothing(algo.tr_u)
@@ -522,8 +543,7 @@ end
 Clamp the trust-region radii into `algo.Δ_bounds` (e.g. an initial `Δ0` below `Δ_min`, where the
 subproblem solution is below the solver accuracy and the trust-region tests are meaningless).
 `NaN` radii (unused slots of mixed problems) stay `NaN`. In state-dependent mode, `δ_s` is
-clamped into `effective_scale_bounds(algo)` (inside `algo.δ_bounds`) and the radii are
-recomputed (and so clamped into `Δ_bounds`).
+clamped into `algo.δ_bounds` and the radii are recomputed (and so clamped into `Δ_bounds`).
 """
 function clamp_trust_region!(algo::SCPAlgorithm)
     if state_dependent_trust_region(algo)
@@ -784,8 +804,9 @@ Whether every trust-region radius (state, and control if used) is at its upper b
 upper end of `effective_scale_bounds(algo)` (`δ_bounds[2]`, or where every radius is at `Δ_max`).
 """
 function trust_region_at_ceiling(algo::SCPAlgorithm)
-    if state_dependent_trust_region(algo) && algo.tr.δ_s >= effective_scale_bounds(algo)[2]
-        return true
+    if state_dependent_trust_region(algo)
+        δ_lo, δ_hi = effective_scale_bounds(algo)
+        max(algo.tr.δ_s, δ_lo) >= δ_hi && return true
     end
     at_ceiling = radii_at_upper_bound(algo.tr.Δ, algo.Δ_bounds[2])
     if algo.use_trustregion_control && !isnothing(algo.tr_u)

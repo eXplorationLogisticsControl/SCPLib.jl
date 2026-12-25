@@ -14,9 +14,13 @@
   - Review fixes for steps 0–1.
   - Step 2: nonlinearity index from a separate STT pass.
   - Step 3: state-dependent trust-region struct and logic.
-  - Review fixes for steps 2–3 (steps 2–3 and their fixes are local, not yet pushed).
-- **Next: step 4.** See "Handoff notes" at the end of this file.
-- `TrustRegions` (on `main`) has an unused `:StateDependent` tag; steps 3–4 will take it over.
+  - Review fixes for steps 2–3.
+  - Step 4: state-dependent mode in `solve!` (SCvx, SCvx*).
+  - Step 5: solver-level tests and benchmark scripts (`dev/benchmarks/`).
+  - Step 6: docs page and CR3BP example.
+  - (Steps 2–6 are local, not yet pushed.)
+- **All six steps are implemented.** Open decisions for the user are listed under
+  "Step 5 benchmark findings" below (the pendulum benchmark did not meet the plan's expectation).
 
 ---
 
@@ -263,6 +267,87 @@ i.e. on every relinearization.
 - Example: CR3BP transfer in state-dependent vs uniform mode, plotting radii along the trajectory
   (cf. paper Figs. 13, 18).
 
+*As implemented (steps 4–6):*
+- `prepare_trust_region_mode!(algo, prob; verbosity)` runs first in `solve!` of SCvx/SCvx*: it
+  clears the flag, validates (`ContinuousProblem`, `:multiple`; `ArgumentError` otherwise), warns
+  (choice 5) when `nu > 0` without a control TR (replacing the generic "TR only bounds x" warning
+  in this mode), then sets the flag. `set_nonlinearity_index_flag!(prob, flag)` dispatches: a no-op
+  for `false` and an `ArgumentError` for `true` on the other problem types. FixedTRW and ProxLinear
+  call it with `false` on entry. `SCvxStar(...; shooting_method = :forwardbackward)` with
+  `:state_dependent` is rejected at construction.
+- `set_trust_region_shape!` sits between `set_linearized_constraints!` and
+  `set_trust_region_constraints!` in the reference-update branch (no-op in uniform mode).
+- The log header shows `δ_s` instead of `r_i` and prints the `δ_s` value; `solution.info[:δ_s]`
+  exists only in this mode. The collapse warning names `δ_s` in this mode.
+- Uniform-mode regression: iterate histories (`x`, `u`, references, `tr.Δ`, `tr_u.Δ`, TR-active
+  flag) of 22 test files (1006 iterations) are bit-identical between `4d23904` and step 4.
+- Tests (`test/test_scp_state_dependent.jl`): shape ≡ 1 invariance (`tr_shape_bounds = (1, 1)`)
+  vs uniform for SCvx* and SCvx (x, u, J0, ΔJ, accept, Δ, tr_u.Δ identical); `solution.info`
+  entries never change after they are pushed, and radii equal `clamp(δ_s·shape)` at every callback;
+  validation; flag lifecycle (SD solve, then SCvx/FixedTRW/ProxLinear solves clear the flag and run
+  no STT pass, checked with a sentinel `ν`); log output; pendulum sanity checks (below).
+- The unit tests planned for `test_nonlinearity_index.jl` / `test_trust_region_state_dependent.jl`
+  already existed from steps 2–3.
+- `examples/Project.toml` and `docs/Project.toml` lacked `DiffResults` (a root dependency since
+  the STM-utilities commit), so no example loaded on this branch; added.
+- Docs: `docs/src/advanced/state_dependent_trust_region.md` (+ STT section in
+  `api_problems.md`). `docs/build` (tracked) was not rebuilt.
+
+*Step 5 benchmark findings (2026-12-25):*
+- **CR3BP gate** (`dev/benchmarks/cr3bp_sdtr.jl`, N = 100, SCvx*, warm): uniform 45 iterations,
+  0.73 s; state-dependent 16 iterations, 2.07 s (1.88 s in reference updates); with a control TR
+  16 iterations, 1.70 s. Same optimum (J = 8.21113).
+- **Pendulum** (`dev/benchmarks/pendulum_sdtr.jl`, paper settings, `tr_u_rows = [σ]`, N = 100,
+  maxiter 300, tol_opt 1e-6). The plan expected the free-time case to converge with J ≈ 4.53.
+  **It does not converge in 300 iterations in state-dependent mode**, for any Δ0 ∈ {0.01, 0.1, 1, 10},
+  free or fixed time, SCvx* or SCvx (status `:Feasible`, J = 4.42–4.89). Uniform mode converges
+  in 22–70 iterations except at Δ0 = 10 (162 iterations once, no convergence in 2 of 4 cases), J = 4.37–5.22 (several
+  local minima). (The cost here is c(1) = σ∫ũ dτ via an integral state; it need not match the
+  paper's discretization of σΣũ_k.) The state-dependent fixed-time J (4.42 with SCvx, Δ0 = 0.1,
+  150 iterations) is within 0.002 of the uniform result, which is what the CI test checks.
+  Two causes, diagnosed by instrumenting the solves:
+  1. **Tied σ.** σ is copied into every control column and tied by equality constraints, so its
+     effective radius is the minimum over segments of `δ_s/ν_σ,k`. The first segment starts at the
+     equilibrium (θ = ψ = 0, u = 0), where `∂x/∂σ ≈ 0`: `ν_σ,1 = Inf` at the initial guess
+     (shape r_min = 1e-3) and ≈ 3500 later. σ is effectively frozen near 5π. A prototype that
+     gives tied rows one shape from the ratio of sums `Σ_k Σ_il |Ψ_k[i,σ,l]| / Σ_k Σ_i |Φ_k[i,σ]|`
+     (which is Eq. (28) applied to σ as one variable of the stacked map) let free-time SCvx*
+     converge for Δ0 = 0.1 and 1 (62 / 64 iterations, J = 4.37 / 4.39), but not SCvx, and does
+     nothing for the fixed-time case.
+  2. **Bottleneck nodes / "keep" band.** A few θ nodes with large ν (e.g. nodes 29, 30, 51)
+     get radii ~7× below the mean θ radius and limit every step. The predicted decrease drops to
+     ~4e-5, the size of the merit noise from integration-level defects (`w Σ|g|`, |g| ~ 1e-9 over
+     297 entries), so ρ stays ≈ 0.4–0.85, inside (ρ₂, ρ₃) = (0.25, 0.9): δ_s neither shrinks nor
+     expands and the solve creeps. SCPLib's default ρ thresholds do not fix it.
+  `tr_shape_bounds = (0.1, 10)` helps some cases (free-time SCvx* converges for Δ0 = 1, 10;
+  fixed-time SCvx for Δ0 = 0.1, 10) but fixed-time SCvx* still never converges; (1e-2, 1e2) is
+  close to the default. The default `(1e-3, 1e3)` was therefore left unchanged.
+- **Open decisions (for the user):**
+  - Add tied-row aggregation (e.g. `tr_u_tied_rows = [σ_row]`, ratio of sums above)? Needs `ν`'s
+    numerator and denominator kept per segment in the cache.
+  - Change the `tr_shape_bounds` default, or leave it and document (current state)?
+  - Anything to make the pendulum converge (e.g. a stall exit, or the paper's exact SCvx
+    variant/cost)? The CI pendulum test only checks feasibility and cost bands for now.
+
+### Adversarial review of steps 4–5 code (2026-12-25): disposition
+
+The reviewer confirmed, by probes: uniform-mode iterates *and* `verbosity = 1` log output are
+bit-identical to `4d23904` (10 pendulum configurations); at every iteration the x trust-region
+constraints in the model equal `algo.tr.Δ` and the shape matches the current ν (SCvx and SCvx*);
+validation and flag lifecycle; repeated solves, lazily built / given `tr_u`, `l1_penalty`,
+`store_iterates = false`, `set_dynamics_cache!` and `set_linearized_constraints!` overrides; the
+CR3BP benchmark numbers. Mutation testing: 18 mutants, 4 survived (M2, M3/M3b, M8; below).
+
+| Finding | Disposition |
+|---|---|
+| `dev/benchmarks/pendulum_sdtr.jl` crashed (`verbosity` undefined) | Already fixed in step 6. (It still runs the solver test file first, ~45 s; accepted) |
+| **Design:** clamping `δ_s` into `effective_scale_bounds` on every shape refresh loses the scale: one near-linear reference (all radii at Δ_max) pulls `δ_s` down for good, e.g. 1 → 0.01, and the next shape gets 100× smaller radii | Fixed: `δ_s` is clamped only into `δ_bounds` (refines the step-3 "effective range" note). `update_trust_region!` starts a shrink from `min(δ_s, δ_hi)` and an expand from `max(δ_s, δ_lo)` (same radii), returns `false` when below/above the range; the predicates test `min(δ_s, δ_hi) ≤ δ_lo` / `max(δ_s, δ_lo) ≥ δ_hi`, which also covers the pinned case. Unit tests updated + a carry-over test. Pendulum results unchanged; uniform histories still bit-identical |
+| Test gap: the constraints were never checked to use the refreshed radii (M2: shape refreshed after the constraints, survives in SCvx*) | Fixed: the callback reads the radii back from the model (x constraints, and σ's masked `[k, i]` constraint) and compares with `info[:Δ][end]` / `δ_s · shape`. Kills M2 |
+| Test gap: the shape was never checked to be refreshed on every relinearization (M3: refreshed only at `it == 1`) | Fixed: the callback compares `tr.shape` and σ's `tr_u.shape` with the shape of the current `prob.lincache.ν`. Kills M3 |
+| Test gap: the pendulum test passes without convergence | Kept the feasibility/cost checks and added `@test_broken status == :Optimal` for both SD solves, so CI reports it and flags it once it is fixed; docstring corrected. Root cause is the open decision above |
+| Test gap: the log check would not see a wrong δ_s column (M8) | Fixed: checks the printed value (`Δ0 = 0.37` → `3.70e-01` in the trust-region column). Kills M8 |
+| Nit: SCvx*'s `ng`/`nh` asserts ran before the flag reset | Fixed (reset first). A mid-solve error still leaves the flag set until the next `solve!` resets it; accepted |
+
 ### Later (out of scope for v1)
 - Impulsive / mixed problems: second-order terms through the impulse map (`Φ_A ⋅ B(u)`).
 - Forward-backward shooting.
@@ -333,7 +418,7 @@ precondition, threads and `u_bias`. Mutation testing: 13 mutants, 6 survived (be
 
 Uniform-mode iterate histories are still bit-identical to before step 3 after these fixes.
 
-### Handoff notes (for whoever picks up step 4)
+### Handoff notes (written for step 4; still valid)
 
 - **Workflow the user asked for:** for each step, implement it, commit it, then run an
   adversarial review (a fresh agent given the code and spec, not your conclusions). Fix the

@@ -44,9 +44,12 @@ The shape `1/ν` is recomputed on every relinearization, i.e. after every accept
 relinearizations only `δ_s` moves. The ratio test shrinks it by `alphas[1]` or expands it by
 `alphas[2]`, exactly as the uniform radius `Δ` is updated.
 
-`δ_s` is shared by the state and control trust regions. It is kept within `δ_bounds`, and only
-inside the range where it can still change some radius. At-bound and ceiling tests (collapse,
-`:stationary` steps) use the ends of that range, so a step never repeats an identical subproblem.
+`δ_s` is shared by the state and control trust regions and kept within `δ_bounds`. For a given
+shape, only part of that range moves any radius (outside it every radius sits at `Δ_min` or
+`Δ_max`). A shrink or expand scales `δ_s` within that part until some radius changes, and the
+at-bound and ceiling tests (collapse, `:stationary` steps) use its ends, so a step never repeats an
+identical subproblem. `δ_s` itself is not clamped into that part, so it carries over unchanged when
+the shape changes at the next relinearization.
 
 ## Settings
 
