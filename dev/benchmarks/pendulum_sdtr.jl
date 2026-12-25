@@ -8,6 +8,7 @@
 
 using Clarabel, JuMP, LinearAlgebra, OrdinaryDiffEq, Printf, Test
 include(joinpath(@__DIR__, "../../src/SCPLib.jl"))
+verbosity = 0                       # read by the test file included below
 include(joinpath(@__DIR__, "../../test/test_scp_state_dependent.jl"))   # problem definition (also runs its tests)
 
 function pendulum_sweep(; N = 100, maxiter = 300, Δ0s = (0.01, 0.1, 1.0, 10.0))

@@ -54,6 +54,7 @@ makedocs(
         "Advanced" => Any[
           "User-defined linearized constraints" => "advanced/set_linearized_constraints.md",
           "Impulsive control with variable time" => "advanced/impulsive_control_variable_time.md",
+          "State-dependent trust region" => "advanced/state_dependent_trust_region.md",
         ],
         "Examples" => Any[
           "Brachistochrone" => "examples/example_brachistochrone.md",

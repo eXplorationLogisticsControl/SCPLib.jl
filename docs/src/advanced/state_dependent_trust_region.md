@@ -1,0 +1,144 @@
+# State-dependent trust region
+
+`SCvxStar` and `SCvx` can size the trust region of each variable at each node from the local
+nonlinearity of the dynamics, following Bernardini, Baresi & Armellin (2024), *State-dependent
+trust region for successive convex programming for autonomous spacecraft*, Astrodynamics 8(4).
+Radii are small where the linearization is poor and large where the dynamics are close to linear.
+The ratio test then scales one scalar, `δ_s`, instead of the radii themselves.
+
+```julia
+algo = SCPLib.SCvxStar(nx, N; trust_region_type = :state_dependent)
+solution = SCPLib.solve!(algo, prob, x_ref, u_ref)
+```
+
+## Method
+
+For shooting segment `k`, let `z = [x_k; u_k]` be the `n = nx + nu` decision variables that enter
+it. The first- and second-order sensitivities of the segment end state are
+
+```math
+\Phi_{ij} = \frac{\partial x_{k+1,i}}{\partial z_j}, \qquad
+\Psi_{ijl} = \frac{\partial^2 x_{k+1,i}}{\partial z_j \, \partial z_l}.
+```
+
+`Φ` is the usual state-transition matrix `[Φ_A Φ_B]`. `Ψ` is the second-order state-transition
+tensor (STT), integrated from its variational equations. The nonlinearity index of variable `j`
+in segment `k` is (paper Eq. (28))
+
+```math
+\nu_{jk} = \frac{\sum_i \sum_l |\Psi_{ijl}|}{\sum_i |\Phi_{ij}|},
+```
+
+and the radius of variable `j` at node `k` is
+
+```math
+\Delta_{jk} = \operatorname{clamp}\!\bigl(\delta_s \cdot \operatorname{clamp}(1/\nu_{jk},\, r_{\min},\, r_{\max}),\; \Delta_{\min},\, \Delta_{\max}\bigr).
+```
+
+- `ν = 0` (linear dependence, or a variable that does not enter the segment) gives the shape `r_max`.
+- `ν = Inf` (zero first-order sensitivity with non-zero curvature) gives `r_min`, with a one-time
+  warning.
+- The state at the last node `N` has no outgoing segment and copies the shape of node `N-1`.
+
+The shape `1/ν` is recomputed on every relinearization, i.e. after every accepted step. Between
+relinearizations only `δ_s` moves. The ratio test shrinks it by `alphas[1]` or expands it by
+`alphas[2]`, exactly as the uniform radius `Δ` is updated.
+
+`δ_s` is shared by the state and control trust regions. It is kept within `δ_bounds`, and only
+inside the range where it can still change some radius. At-bound and ceiling tests (collapse,
+`:stationary` steps) use the ends of that range, so a step never repeats an identical subproblem.
+
+## Settings
+
+| Keyword (`SCvxStar` / `SCvx`) | Default | Meaning |
+| --- | --- | --- |
+| `trust_region_type` | `:uniform` | `:state_dependent` enables this mode |
+| `Δ0` | `1.0` | initial `δ_s` (must be a positive finite scalar in this mode) |
+| `δ_bounds` | `Δ_bounds` | bounds on `δ_s` |
+| `tr_shape_bounds` | `(1e-3, 1e3)` | bounds `(r_min, r_max)` on the shape `1/ν` |
+| `Δ_bounds` | algorithm default | bounds on every radius |
+| `use_trustregion_control` | `false` | also bound the controls `u` |
+| `tr_u_rows` | `nothing` (all rows) | rows of `u` bounded by the control trust region |
+| `Δ0_u` | — | ignored in this mode (one `δ_s` is shared), with a warning |
+
+`ContinuousProblem` gets two more keywords: `stt_reltol` and `stt_abstol`, the ODE tolerances of
+the STT pass. They default to `max(ode_reltol, 1e-8)` and `max(ode_abstol, 1e-8)`. The shape is a
+heuristic, so it is integrated more loosely than the first-order linearization.
+
+The paper bounds the states and the time-dilation control σ, but not the thrust. To do the same,
+put σ in a control row and select only that row:
+
+```julia
+algo = SCPLib.SCvxStar(nx, N; trust_region_type = :state_dependent,
+                       use_trustregion_control = true, tr_u_rows = [σ_row])
+```
+
+Without `use_trustregion_control`, the controls (including σ) are unbounded; `solve!` warns about
+this when `nu > 0`.
+
+## Output
+
+- The iteration log shows `δ_s` in the trust-region column.
+- `solution.info[:δ_s]` holds `δ_s` at each stored iteration.
+- `solution.info[:Δ]` holds the state radii (`nx × N`) used at each iteration.
+- `prob.lincache.ν` holds the nonlinearity index of the last relinearization.
+
+## Supported problems
+
+- `ContinuousProblem` with `shooting_method = :multiple` only. `ImpulsiveProblem`, `MixedProblem`
+  and forward-backward shooting are rejected when `solve!` is called.
+- `SCvxStar` and `SCvx` only. `ProxLinear` and `FixedTRWSCP` have no adaptive trust region.
+- The first-order linearization is unchanged, including user-supplied `eom_aug!`. The nonlinearity
+  index comes from a separate STT propagation of the eom passed to `ContinuousProblem`, built with
+  ForwardDiff (`get_continuous_stt_eom`). It runs only on relinearization.
+- A user-supplied `set_dynamics_cache!` still gets `ν` computed. A user-supplied
+  `set_linearized_constraints!` replaces the whole default, so it must call
+  `SCPLib.set_nonlinearity_index!(prob, x_ref, u_ref)` itself. Otherwise `ν` stays stale (`NaN`)
+  and `solve!` raises an error.
+
+## Cost
+
+The STT has `nx (1 + n + n²)` entries, against `nx (1 + n)` for the first-order propagation, and
+its right-hand side needs the Hessian of the dynamics. For the CR3BP (`nx = 6`, `nu = 4`) one
+segment costs about 15× the first-order propagation. Each accepted step pays one extra
+propagation. On the CR3BP transfer below (`N = 100`, SCvx*), the state-dependent mode converges in
+16 iterations instead of 45, but takes about 2.1 s instead of 0.7 s of warm wall time. The extra
+time is almost all in the reference update. `dev/benchmarks/cr3bp_sdtr.jl` reproduces this.
+
+## Caveats
+
+- **Units.** `ν_jk` sums `|Ψ_ijl|` over variables `l` with different units, so it depends on the
+  scaling of the variables. Nondimensionalize states and controls.
+- **Mesh.** `ν` depends on the segment length, so clustered meshes get larger radii where the
+  nodes are dense.
+- **Tied variables.** A variable that is shared by all segments through equality constraints,
+  e.g. a time-dilation control σ copied into every control column, gets the smallest of its
+  per-segment radii. A single segment where the first-order sensitivity to σ nearly vanishes (for
+  example, a trajectory that starts at an equilibrium) can then freeze σ for the whole solve.
+- **Bottleneck nodes.** The step is limited by the nodes with the largest `ν`. When their radii
+  are much smaller than the rest, the predicted decrease can become as small as the merit-function
+  noise from integration tolerances. The ratio test then stays in its "keep" band and the solve
+  advances in very small steps. On the pendulum swing-up of the paper (§4.1), this makes the
+  state-dependent mode slower than the uniform one in SCPLib. `dev/benchmarks/pendulum_sdtr.jl`
+  runs the comparison. Narrower `tr_shape_bounds` reduce the effect.
+- **Constraints.** Only the dynamics drive `ν`. The nonlinearity of `g_noncvx` and `h_noncvx` is
+  ignored.
+
+## Example
+
+`examples/cr3bp/ex_scvxstar_cr3bp_state_dependent_tr.jl` solves the L2 halo-to-halo low-thrust
+transfer of the [Basic OCP](../ocp_basic_cr3bp.md) tutorial in both modes. It then plots the radii
+along the converged trajectory (compare paper Figs. 13 and 18).
+
+```julia
+algo = SCPLib.SCvxStar(nx, N; w0 = 1e4, trust_region_type = :state_dependent)
+solution = SCPLib.solve!(algo, prob, x_ref, u_ref; tol_opt = 1e-6, tol_feas = 1e-6, maxiter = 100)
+
+Δ_last = solution.info[:Δ][end]     # state radii at the last iteration, nx × N
+```
+
+![State-dependent trust region on the CR3BP transfer](../assets/cr3bp_state_dependent_tr.png)
+
+The position radii shrink by about an order of magnitude in the middle of the transfer, where the
+trajectory passes closest to the Moon. The velocity radii, which enter the dynamics almost
+linearly, sit at `Δ_max = 10`.

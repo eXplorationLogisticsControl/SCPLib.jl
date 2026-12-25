@@ -43,6 +43,18 @@ Pages   = [
 ]
 ```
 
+## Second-order sensitivities (STT)
+
+Used by the state-dependent trust region (see the Advanced section).
+
+```@autodocs
+Modules = [SCPLib]
+Order   = [:function, :type, :struct]
+Pages   = [
+  "stt.jl",
+]
+```
+
 ## Linearization cache
 
 ```@autodocs
