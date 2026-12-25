@@ -114,8 +114,8 @@ function test_sdtr_construction()
     end
     @test occursin("state-dependent", out) && occursin("δ_s", out)
 
-    # `solve!` does not support the mode yet (step 4)
-    @test_throws ErrorException SCPLib.solve!(algo, prob, zeros(2, 4), zeros(3, 3); verbosity = 0)
+    # SCvxStar rejects the mode with forward-backward shooting at construction
+    @test_throws ArgumentError SCPLib.SCvxStar(2, 4; trust_region_type = :state_dependent, shooting_method = :forwardbackward)
 end
 
 

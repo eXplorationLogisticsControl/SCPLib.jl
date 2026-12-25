@@ -217,6 +217,9 @@ function solve!(
     warmstart_primal::Bool = false,
     warmstart_dual::Bool = false,
 )
+    # this algorithm never uses the second-order (STT) pass; clear a flag left by an earlier solve
+    set_nonlinearity_index_flag!(prob, false)
+
     # remove what an earlier `solve!` on this problem added to the model
     reset_solver_model!(prob)
 

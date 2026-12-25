@@ -54,6 +54,45 @@ function print_trust_region_settings(algo::SCPAlgorithm)
 end
 
 
+"""
+    prepare_trust_region_mode!(algo, prob; verbosity = 1)
+
+Called on entry to `solve!` of `SCvx` / `SCvxStar`. Sets `prob`'s nonlinearity-index flag
+(`set_nonlinearity_index_flag!`): `true` in state-dependent mode, `false` otherwise. In
+state-dependent mode, checks that `prob` is a `ContinuousProblem` with multiple shooting and warns
+(when `verbosity > 0`) that the controls are unbounded if `nu > 0` without a control trust region.
+The flag is cleared before the checks, so a failed check never leaves it set.
+"""
+function prepare_trust_region_mode!(algo::SCPAlgorithm, prob::OptimalControlProblem; verbosity::Int = 1)
+    set_nonlinearity_index_flag!(prob, false)
+    state_dependent_trust_region(algo) || return
+    if !(prob isa ContinuousProblem) || prob.shooting_method != :multiple
+        shooting = hasproperty(prob, :shooting_method) ? " with shooting_method = :$(prob.shooting_method)" : ""
+        throw(ArgumentError("trust_region_type = :state_dependent supports ContinuousProblem with " *
+                            "shooting_method = :multiple only, got $(nameof(typeof(prob)))$shooting"))
+    end
+    if prob.nu > 0 && !algo.use_trustregion_control && verbosity > 0
+        @warn("State-dependent trust region without a control trust region: u (and a time-dilation " *
+              "control σ) are unbounded; set `use_trustregion_control = true` (and `tr_u_rows` to " *
+              "select the rows, e.g. σ only)")
+    end
+    set_nonlinearity_index_flag!(prob, true)
+    return
+end
+
+
+"""Trust-region size shown in the iteration log: `δ_s` in state-dependent mode, else `Δ[1,1]`"""
+trust_region_display_size(algo::SCPAlgorithm) =
+    state_dependent_trust_region(algo) ? algo.tr.δ_s : algo.tr.Δ[1,1]
+
+
+"""Iteration-log header of `SCvx` / `SCvxStar` (the trust-region column is `δ_s` in state-dependent mode)"""
+function iteration_header(algo::SCPAlgorithm)
+    trcol = state_dependent_trust_region(algo) ? "    δ_s    " : "    r_i    "
+    return "\nIter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |$trcol|     w     |  acpt. |"
+end
+
+
 """Initialize trust-region struct from a single scalar"""
 function TrustRegions(nx::Int, N::Int, Δ0::Float64)
     return TrustRegions(Δ0 * ones(nx, N), :Uniform)

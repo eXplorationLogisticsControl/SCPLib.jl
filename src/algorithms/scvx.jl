@@ -240,6 +240,10 @@ the current iterate, so a rejected candidate is never returned. Termination stat
   bound, so the subproblem cannot change; the last accepted reference is returned, with status
   `:Feasible` if it satisfies `χ ≤ tol_feas` and `:Stalled` otherwise
 - `:CPFailed`, `:Feasible`, `:MaxIterReached`
+
+# State-dependent trust region
+As for `solve!(::SCvxStar, ...)`: with `trust_region_type = :state_dependent` the shape is
+refreshed on every relinearization, the log shows `δ_s`, and `solution.info[:δ_s]` holds it.
 """
 function solve!(
     algo::SCvx,
@@ -260,15 +264,13 @@ function solve!(
     tol_tr_dual::Float64 = tol_opt,
     small_step_convergence::Bool = false,
 )
-    if state_dependent_trust_region(algo)
-        # TODO(#19 step 4): flag lifecycle, validation and the shape refresh in the loop
-        error("trust_region_type = :state_dependent is not supported by `solve!` yet")
-    end
+    # validates the state-dependent mode and sets the nonlinearity-index flag of `prob` (both modes)
+    prepare_trust_region_mode!(algo, prob; verbosity = verbosity)
     ensure_trust_region_control!(algo, prob)
     clamp_trust_region!(algo)
     if algo.use_trustregion_control
         @assert prob.nu == size(algo.tr_u.Δ,1) "Number of control variables mismatch between problem and algorithm"
-    elseif verbosity > 0
+    elseif verbosity > 0 && !state_dependent_trust_region(algo)    # (state-dependent: warned above)
         @warn("SCvx trust-region only bounds the states x; set `use_trustregion_control = true` " *
               "when the dynamics or constraints are nonlinear in u (see `?SCvx`)", maxlog = 1)
     end
@@ -300,9 +302,12 @@ function solve!(
 
     # initialize solution struct
     solution = SCvxSolution(prob, size(u_ref,2))
+    if state_dependent_trust_region(algo)
+        solution.info[:δ_s] = Float64[]     # δ_s of each stored iterate (`info[:Δ]` holds the radii)
+    end
 
     # print initial information
-    header = "\nIter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |    r_i    |     w     |  acpt. |"
+    header = iteration_header(algo)
     if verbosity > 0
         println()
         @printf(" Solving OCP with SCvx Algorithm (`・ω・´)\n\n")
@@ -313,6 +318,9 @@ function solve!(
         @printf("   Warmstart primal               :  %s\n", warmstart_primal ? "Yes" : "No")
         @printf("   Warmstart dual                 :  %s\n", warmstart_dual ? "Yes" : "No")
         @printf("   Use trust-region on u          :  %s\n", algo.use_trustregion_control ? "Yes" : "No")
+        if state_dependent_trust_region(algo)
+            @printf("   Trust-region type              :  state-dependent (initial δ_s = %1.2e)\n", algo.tr.δ_s)
+        end
         println(header)
     end
 
@@ -331,6 +339,7 @@ function solve!(
                 delete_noncvx_referencs!(prob, nl_references)
             end
             g_dyn_ref, g_ref, h_ref = set_linearized_constraints!(prob, x_ref, u_ref)
+            set_trust_region_shape!(algo, prob)     # state-dependent mode: shape from the new ν (no-op otherwise)
             set_trust_region_constraints!(algo, prob, x_ref, u_ref)   # if ref is updated, we need to update trust region constraints
         
         # only update trust-region constraints
@@ -410,7 +419,7 @@ function solve!(
                 println(header)
             end
             @printf(" %3.0f | % 1.3e | % 1.3e | % 1.3e | % 1.3e | % 1.2e | % 1.2e | % 1.2e |  %s   |\n",
-                    it, J0, ΔJ, ΔL, χ, rho_i, algo.tr.Δ[1,1], algo.w,
+                    it, J0, ΔJ, ΔL, χ, rho_i, trust_region_display_size(algo), algo.w,
                     message_step(step_kind, accept))
         end
 
@@ -434,6 +443,9 @@ function solve!(
             push!(solution.info[:ΔJ], ΔJ_rec)
             push!(solution.info[:χ], χ_rec)
             push!(solution.info[:Δ], algo.tr.Δ)
+            if state_dependent_trust_region(algo)
+                push!(solution.info[:δ_s], algo.tr.δ_s)
+            end
             push!(solution.info[:accept], accept)
             solution.n_iter += 1
         end
@@ -496,7 +508,8 @@ function solve!(
         if collapsed
             solution.status = χ_rec <= tol_feas ? :Feasible : :Stalled
             if verbosity > 0
-                @warn("Exiting as trust-region collapsed to its lower bound Δ_min = $(algo.Δ_bounds[1])")
+                @warn("Exiting as trust-region collapsed to its lower bound " *
+                      (state_dependent_trust_region(algo) ? "(δ_s = $(algo.tr.δ_s))" : "Δ_min = $(algo.Δ_bounds[1])"))
             end
             push!(solution.info[:cpu_times][:time_iter_total], time() - tcpu_start_iter)
             break

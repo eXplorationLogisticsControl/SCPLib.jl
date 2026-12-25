@@ -154,6 +154,25 @@ nonlinearity_index_requested(::OptimalControlProblem) = false
 nonlinearity_index_requested(prob::ContinuousProblem) = prob.compute_nonlinearity_index
 
 
+"""
+    set_nonlinearity_index_flag!(prob, flag::Bool)
+
+Set whether `set_linearized_constraints!` also runs the second-order (STT) pass. Every `solve!`
+sets it on entry (`true` only for `SCvx`/`SCvxStar` with a state-dependent trust region), so it
+never leaks into a later solve with another algorithm. Only `ContinuousProblem` has the flag;
+for the other problem types `false` is a no-op and `true` is an error.
+"""
+function set_nonlinearity_index_flag!(prob::ContinuousProblem, flag::Bool)
+    prob.compute_nonlinearity_index = flag
+    return
+end
+
+function set_nonlinearity_index_flag!(prob::OptimalControlProblem, flag::Bool)
+    flag && throw(ArgumentError("the nonlinearity index is only supported for ContinuousProblem, not $(typeof(prob))"))
+    return
+end
+
+
 """Mark the nonlinearity index in `prob.lincache` as stale (fill it with `NaN`)"""
 function invalidate_nonlinearity_index!(prob::ContinuousProblem)
     @assert prob.shooting_method == :multiple "The nonlinearity index supports multiple shooting only"

@@ -95,6 +95,9 @@ mutable struct SCvxStar <: TrustRegionAlgorithm
         tr_shape_bounds::Tuple{Float64,Float64} = (1e-3, 1e3),
         tr_u_rows::Union{Nothing,Vector{Int}} = nothing,
     )
+        if trust_region_type == :state_dependent && shooting_method != :multiple
+            throw(ArgumentError("trust_region_type = :state_dependent supports shooting_method = :multiple only"))
+        end
         if shooting_method == :multiple
             λ_dyn = zeros(nx, N-1)
         elseif shooting_method == :forwardbackward
@@ -362,6 +365,13 @@ is never returned (except when it already satisfies `J0 ≤ tol_J0` and `χ ≤ 
 - `:InfeasibleStationary`: `max_null_steps` consecutive null steps at a reference that violates
   the non-convex constraints (the multiplier and penalty updates cannot move it)
 - `:CPFailed`, `:Feasible`, `:MaxIterReached`: as before
+
+# State-dependent trust region
+With `trust_region_type = :state_dependent` (`ContinuousProblem` with multiple shooting only),
+every relinearization also runs the second-order (STT) pass (`set_nonlinearity_index!`) and
+refreshes the trust-region shape (`set_trust_region_shape!`); the ratio test scales the shared
+`δ_s`. The iteration log shows `δ_s` in the trust-region column, and `solution.info[:δ_s]` holds
+`δ_s` of each stored iterate (`solution.info[:Δ]` holds the state radii).
 """
 function solve!(
     algo::SCvxStar,
@@ -387,15 +397,13 @@ function solve!(
 )
     @assert prob.ng == length(algo.λ) "Number of non-convex equality constraints mismatch between problem and algorithm"
     @assert prob.nh == length(algo.μ) "Number of non-convex inequality constraints mismatch between problem and algorithm"
-    if state_dependent_trust_region(algo)
-        # TODO(#19 step 4): flag lifecycle, validation and the shape refresh in the loop
-        error("trust_region_type = :state_dependent is not supported by `solve!` yet")
-    end
+    # validates the state-dependent mode and sets the nonlinearity-index flag of `prob` (both modes)
+    prepare_trust_region_mode!(algo, prob; verbosity = verbosity)
     ensure_trust_region_control!(algo, prob)
     clamp_trust_region!(algo)
     if algo.use_trustregion_control
         @assert prob.nu == size(algo.tr_u.Δ,1) "Number of control variables mismatch between problem and algorithm"
-    elseif verbosity > 0
+    elseif verbosity > 0 && !state_dependent_trust_region(algo)    # (state-dependent: warned above)
         if prob.shooting_method == :forwardbackward
             @warn("Forward-backward shooting with a trust-region on x only: x holds just the two end " *
                   "nodes, so if they are fixed by boundary conditions the trust-region does not bound " *
@@ -447,12 +455,15 @@ function solve!(
 
     # initialize solution object
     solution = SCvxStarSolution(prob, size(u_ref,2))
+    if state_dependent_trust_region(algo)
+        solution.info[:δ_s] = Float64[]     # δ_s of each stored iterate (`info[:Δ]` holds the radii)
+    end
     if prob.shooting_method == :forwardbackward
         solution.x = zeros(prob.nx, 2)      # overwrite shape of solution
     end
 
     # print initial information
-    header = "\nIter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |    r_i    |     w     |  acpt. |"
+    header = iteration_header(algo)
     if verbosity > 0
         println()
         @printf(" Solving OCP with SCvx* Algorithm (`・ω・´)\n\n")
@@ -464,6 +475,9 @@ function solve!(
         @printf("   Warmstart primal               :  %s\n", warmstart_primal ? "Yes" : "No")
         @printf("   Warmstart dual                 :  %s\n", warmstart_dual ? "Yes" : "No")
         @printf("   Use trust-region on u          :  %s\n", algo.use_trustregion_control ? "Yes" : "No")
+        if state_dependent_trust_region(algo)
+            @printf("   Trust-region type              :  state-dependent (initial δ_s = %1.2e)\n", algo.tr.δ_s)
+        end
         println(header)
     end
 
@@ -492,6 +506,7 @@ function solve!(
                 delete_noncvx_referencs!(prob, nl_references)
             end
             g_dyn_ref, g_ref, h_ref = set_linearized_constraints!(prob, x_ref, u_ref)
+            set_trust_region_shape!(algo, prob)     # state-dependent mode: shape from the new ν (no-op otherwise)
             set_trust_region_constraints!(algo, prob, x_ref, u_ref)   # if ref is updated, we need to update trust region constraints
         
         # only update trust-region constraints
@@ -586,7 +601,7 @@ function solve!(
                 println(header)
             end
             @printf(" %3.0f | % 1.3e | % 1.3e | % 1.3e | % 1.3e | % 1.2e | % 1.2e | % 1.2e |  %s   |\n",
-                    it, J0, ΔJ, ΔL, χ, rho_i, algo.tr.Δ[1,1], algo.w,
+                    it, J0, ΔJ, ΔL, χ, rho_i, trust_region_display_size(algo), algo.w,
                     message_step(step_kind, accept))
         end
 
@@ -611,6 +626,9 @@ function solve!(
             push!(solution.info[:χ], χ_rec)
             push!(solution.info[:w], algo.w)
             push!(solution.info[:Δ], algo.tr.Δ)
+            if state_dependent_trust_region(algo)
+                push!(solution.info[:δ_s], algo.tr.δ_s)
+            end
             push!(solution.info[:accept], accept)
             solution.n_iter += 1
         end
@@ -713,7 +731,8 @@ function solve!(
         if collapsed
             solution.status = χ_rec <= tol_feas ? :Feasible : :Stalled
             if verbosity > 0
-                @warn("Exiting as trust-region collapsed to its lower bound Δ_min = $(algo.Δ_bounds[1])")
+                @warn("Exiting as trust-region collapsed to its lower bound " *
+                      (state_dependent_trust_region(algo) ? "(δ_s = $(algo.tr.δ_s))" : "Δ_min = $(algo.Δ_bounds[1])"))
             end
             if !isnothing(callback)
                 callback(algo, solution, it, J0_rec, χ_rec)
