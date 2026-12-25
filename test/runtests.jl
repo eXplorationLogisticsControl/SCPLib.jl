@@ -80,3 +80,7 @@ end
     include("test_stm_utils.jl")
     include("test_stt.jl")
 end
+
+@testset "State-dependent trust region" begin
+    include("test_nonlinearity_index.jl")
+end

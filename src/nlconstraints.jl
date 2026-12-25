@@ -58,6 +58,13 @@ function set_linearized_constraints!(
     x_ref::Union{Matrix,Adjoint},
     u_ref::Union{Matrix,Adjoint},
 )
+    # second-order pass for the state-dependent trust region: mark ν stale first, so that a
+    # user override that does not refresh it is caught instead of silently reusing an old ν
+    compute_ν = nonlinearity_index_requested(prob)
+    if compute_ν
+        invalidate_nonlinearity_index!(prob)
+    end
+
     if hasproperty(prob, :set_linearized_constraints!) && !isnothing(prob.set_linearized_constraints!)
         g_dynamics_ref, _, _ = prob.set_linearized_constraints!(prob, x_ref, u_ref)
     else
@@ -67,6 +74,9 @@ function set_linearized_constraints!(
                 g_dynamics_ref = set_dynamics_cache!(prob, x_ref, u_ref)         # default implementation
             else
                 g_dynamics_ref = prob.set_dynamics_cache!(prob, x_ref, u_ref)    # user-defined implementation
+            end
+            if compute_ν
+                set_nonlinearity_index!(prob, x_ref, u_ref)     # separate pass; Φ above is unchanged
             end
             if prob isa MixedProblem
                 # Column k < N is a dense stack. Build it from VariableRefs so the
@@ -137,4 +147,51 @@ function set_linearized_constraints!(
         h_ref = nothing
     end
     return g_dynamics_ref, g_ref, h_ref
+end
+
+"""Whether `set_linearized_constraints!` must also compute the nonlinearity index"""
+nonlinearity_index_requested(::OptimalControlProblem) = false
+nonlinearity_index_requested(prob::ContinuousProblem) = prob.compute_nonlinearity_index
+
+
+"""Mark the nonlinearity index in `prob.lincache` as stale (fill it with `NaN`)"""
+function invalidate_nonlinearity_index!(prob::ContinuousProblem)
+    @assert prob.shooting_method == :multiple "The nonlinearity index supports multiple shooting only"
+    nν, nseg = prob.nx + prob.nu, prob.N - 1
+    lincache = prob.lincache
+    if isnothing(lincache.ν) || size(lincache.ν) != (nν, nseg)
+        lincache.ν = fill(NaN, nν, nseg)
+    else
+        fill!(lincache.ν, NaN)
+    end
+    return lincache.ν
+end
+
+
+"""
+    set_nonlinearity_index!(prob::ContinuousProblem, x_ref, u_ref)
+
+Fill `prob.lincache.ν` (`(nx+nu) × (N-1)`) with the nonlinearity index of each decision variable
+`z = [x_k; u_k]` of each segment `k` (see `nonlinearity_index`), from one extra propagation of
+the second-order (STT) variational equations about `(x_ref, u_ref)` (see `get_trajectory_stt`).
+The first-order linearization in `prob.lincache` is not touched.
+
+`set_linearized_constraints!` calls this when `prob.compute_nonlinearity_index` is set (by
+`solve!` with a state-dependent trust region). A user-supplied `set_linearized_constraints!`
+override must call it itself; otherwise `ν` stays `NaN` and the solve errors. Supports
+`ContinuousProblem` with `shooting_method = :multiple` only. Returns `prob.lincache.ν`.
+"""
+function set_nonlinearity_index!(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint}, u_ref::Union{Matrix,Adjoint})
+    @assert prob.shooting_method == :multiple "The nonlinearity index supports multiple shooting only"
+    ν = invalidate_nonlinearity_index!(prob)
+    sols = get_trajectory_stt(prob, x_ref, u_ref)
+    for (k, sol) in enumerate(ensemble_trajectories(sols))
+        if !SciMLBase.successful_retcode(sol)
+            error("STT propagation of segment $k failed (retcode $(sol.retcode)); " *
+                  "cannot compute the nonlinearity index")
+        end
+        _, Φ, Ψ = unpack_continuous_stt_state(sol.u[end], prob.nx, prob.nu)
+        ν[:, k] = nonlinearity_index(Φ, Ψ)
+    end
+    return ν
 end

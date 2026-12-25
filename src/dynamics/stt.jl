@@ -121,3 +121,42 @@ function get_continuous_stt_eom(eom, nx::Int, nu::Int; inplace::Union{Bool,Nothi
     end
     return eom_stt!
 end
+
+
+"""
+    nonlinearity_index(Φ, Ψ) -> Vector{Float64}
+
+Nonlinearity index of each decision variable `z_j` of one segment (Bernardini, Baresi &
+Armellin 2024, Eq. (28)), from the first-order sensitivity `Φ` (`nx × n`) and the second-order
+sensitivity `Ψ` (`nx × n × n`) of the segment end state:
+
+    ν[j] = Σ_i Σ_l |Ψ[i,j,l]|  /  Σ_i |Φ[i,j]|
+
+A variable with zero first-order sensitivity gets `ν = 0` if its curvature is also zero (it does
+not enter the segment) and `ν = Inf` otherwise. The result is therefore in `[0, Inf]` and never
+`NaN` (`NaN` marks a stale cache entry). Throws if `Φ` or `Ψ` has a non-finite entry.
+"""
+function nonlinearity_index(Φ::AbstractMatrix, Ψ::AbstractArray{<:Any,3})
+    nx, n = size(Φ)
+    @assert size(Ψ) == (nx, n, n) "Ψ must be nx × n × n with (nx, n) = size(Φ)"
+    if !(all(isfinite, Φ) && all(isfinite, Ψ))
+        throw(ArgumentError("nonlinearity_index: Φ or Ψ has a non-finite entry"))
+    end
+    ν = zeros(n)
+    for j in 1:n
+        num = 0.0
+        for l in 1:n, i in 1:nx
+            num += abs(Ψ[i, j, l])
+        end
+        den = 0.0
+        for i in 1:nx
+            den += abs(Φ[i, j])
+        end
+        if den == 0
+            ν[j] = num == 0 ? 0.0 : Inf
+        else
+            ν[j] = num / den
+        end
+    end
+    return ν
+end

@@ -36,6 +36,7 @@ include("problems/quadcopter.jl")
 export dynamics_input, make_u_pool, fill_segment_control!
 export get_continuous_augmented_eom
 export get_impulsive_augmented_eom
+export get_continuous_stt_eom, nonlinearity_index, set_nonlinearity_index!
 
 export ContinuousProblem
 export ImpulsiveProblem
