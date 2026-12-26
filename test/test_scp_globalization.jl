@@ -478,7 +478,7 @@ function test_ratio_test_info()
         () -> SCPLib.SCvx(1, 2; w = 1e3, Δ0 = 2.0, Δ_bounds = (1e-4, 10.0)),
         () -> SCPLib.SCvxStar(1, 2; w0 = 1e2, l1_penalty = true, Δ0 = 2.0, Δ_bounds = (1e-4, 10.0)),
     )
-    for make_algo in makers
+    for (i_algo, make_algo) in enumerate(makers)
         # every step rejected (wrong-sign model): ρ < ρ₁ = 0 is stored although ΔJ is 0
         prob, x_ref, u_ref = _glob_lin_problem(set_dynamics_cache! = _glob_wrong_sign_cache!)
         algo = make_algo()
@@ -504,6 +504,17 @@ function test_ratio_test_info()
         for i in accepted_ratio
             @test sol.info[:ρ][i] ≈ sol.info[:ΔJ][i] / sol.info[:ΔL][i]
         end
+
+        # an `:unresolved` step at the trust-region ceiling is stored as the `:stationary` it becomes
+        prob, x_ref, u_ref = _glob_problem(_glob_lin!, (x, u) -> 1e6 - x[1, 2]; x2_ub = 1.0)
+        algo = i_algo == 1 ?
+            SCPLib.SCvx(1, 2; w = 1e3, Δ0 = 1e-5, Δ_bounds = (1e-8, 1e-5)) :
+            SCPLib.SCvxStar(1, 2; w0 = 1e2, l1_penalty = true, Δ0 = 1e-5, Δ_bounds = (1e-8, 1e-5))
+        sol = SCPLib.solve!(algo, prob, x_ref, u_ref; verbosity = verbosity, maxiter = 3,
+                            tol_tr_dual = 0.0, tol_opt = 1e-4)
+        @test sol.info[:step_kind] == [:stationary]
+        @test sol.info[:converged_by] == :null
+        @test sol.info[:ΔL][1] > 0
 
         # nothing is stored without `store_iterates`
         prob, x_ref, u_ref = _glob_lin_problem()

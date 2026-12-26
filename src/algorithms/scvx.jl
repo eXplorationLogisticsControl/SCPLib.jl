@@ -478,7 +478,8 @@ function solve!(
                 push!(solution.info[:δ_s], algo.tr.δ_s)
             end
             push!(solution.info[:accept], accept)
-            # raw ratio-test data of the candidate, accepted or not (ΔJ above is 0 for a rejected step)
+            # raw ratio-test data of the candidate, accepted or not (ΔJ above is 0 when the reference is kept);
+            # step_kind is the one used for the decision (after the ceiling reassignment)
             push!(solution.info[:ρ], rho_i)
             push!(solution.info[:ΔL], ΔL)
             push!(solution.info[:step_kind], step_kind)

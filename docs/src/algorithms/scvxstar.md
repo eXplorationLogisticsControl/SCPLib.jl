@@ -209,10 +209,12 @@ Iter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |    r_
 $\Delta_{1,1}$, and `acpt.` is the step kind from the [step classification](@ref scp-step-classification).
 `solution.info` stores the history of the recorded iterate in `:J0`, `:ΔJ`, `:χ`, `:w`, `:Δ` and
 `:accept`, together with CPU times in `:cpu_times`. It also stores the ratio-test data of every
-candidate, accepted or not, in `:ρ`, `:ΔL` and `:step_kind` (the step kind after classification,
-e.g. `:ratio`, `:restoration`, `:stationary`, `:reject`). `:ΔJ` is `0` for a rejected step, while
-`:ρ` holds the candidate's `ΔJ/ΔL`; it is a ratio-test value only for `:ratio` steps, and is `NaN`
-when `ΔL = 0`. All of these have one entry per iteration (with `store_iterates = true`).
+candidate, accepted or not, in `:ρ`, `:ΔL` and `:step_kind`. `:step_kind` is the kind used for the
+decision (`:ratio`, `:restoration`, `:stationary`, `:unresolved` or `:reject`, as in the `acpt.`
+column; an `:unresolved` step at the trust-region ceiling is stored as `:stationary`). `:ΔJ` is `0`
+when the reference is kept (step not accepted), while `:ρ` holds the candidate's `ΔJ/ΔL`; it is a
+ratio-test value only for `:ratio` steps, and is `NaN` when `ΔL = 0`. `:J0` to `:step_kind` have
+`solution.n_iter` entries (only with `store_iterates = true`).
 
 ## Practical guidance
 

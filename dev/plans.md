@@ -750,3 +750,38 @@ provisional until step 3 reproduces them.
 | Cost scale (1/c2) and l1 vs ess-sup penalty | Noted in the formulation |
 | Fig. 13 should use `info[:Δ][end]` | Accepted |
 | Nits: c1 in kN, TU check 7e-11, mass bound only at z_N in the paper, use `cpu_times` | Accepted |
+
+### Adversarial review of step 1 (setup and guess, `fdcbdba`) (2026-12-25): disposition
+
+No bugs. Verified: constants (μ − 1 = 1.3e-10, c1 = 0.013491, c2 = 0.013653), Table 4 transcription,
+MEE round trip (≤ 2e-14) and conventions, the MEE dynamics against a Cartesian two-body + RTN thrust
+propagation (3e-15), the arc durations against Kepler's equation (7e-11), node sampling edge cases
+(N = 2, 3, 7), STT compatibility of `eom_mee!` with nested duals.
+
+| Finding | Disposition |
+|---|---|
+| `n_arc` keyword breaks for any value other than 6 (`meef` carries 5 revolutions) | Fixed: keyword dropped, `const N_ARC = N_EXTRA_REV + 1` |
+| The `L0 < 2π < …` assert is opaque | Fixed: `@assert L_f > 0` on the raw final L, with a message |
+| Plan's ephemeris gap (0.064 AU, 449 m/s) vs the code's 0.0651 AU, 457.2 m/s | The code is right (recomputed independently); recorded with the results |
+| Guess and problem could use different time grids | Fixed: `node_times(N)` used by both |
+| `arcs = []` is `Vector{Any}` | Fixed (`map`) |
+| `eom_mee!` allocates (57 per call) | Kept: the STT pass is not the bottleneck (see results) |
+| Plot colors reversed vs Fig. 10 | Fixed: initial orbit blue, final green |
+| `ephemeris_gap` docstring lacks units | Fixed |
+
+The setup moved to `examples/dionysus/dionysus_sdtr_setup.jl` in step 3, so that the example and
+`dev/benchmarks/dionysus_sdtr.jl` share it; the fixes were applied there.
+
+### Adversarial review of step 2 (`info[:ρ]`, `defcd60`) (2026-12-25): disposition
+
+No bugs. Verified: every exit path keeps the new keys in step with `:J0`/`:accept`/`n_iter` (only
+`:CPFailed` exits before the push, and pushes nothing anywhere); 84 solves from 9 test files are
+byte-identical to `HEAD^` (iterates, info, 560 log lines); 9 of 10 mutants killed.
+
+| Finding | Disposition |
+|---|---|
+| Test gap: pushing the pre-reassignment `step_kind` (`:unresolved` instead of `:stationary`) survives | Fixed: ceiling case added (`Δ_bounds = (1e-8, 1e-5)`, `tol_tr_dual = 0`) for SCvx and SCvx*; the mutant now fails |
+| Docs: "step kind after classification", incomplete list of kinds | Fixed: "the kind used for the decision", all five listed |
+| "`:ΔJ` is 0 for a rejected step" imprecise | Fixed: "0 when the reference is kept" (docs and code comments) |
+| "one entry per iteration" ambiguous (`:cpu_times` differs) | Fixed: "`solution.n_iter` entries, only with `store_iterates`" |
+| FixedTRW / ProxLinear consistency, invariance test could compare ρ | Not done (outside the spec) |
