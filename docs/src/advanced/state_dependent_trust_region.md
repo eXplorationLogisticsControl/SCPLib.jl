@@ -155,8 +155,17 @@ example, `tol_opt = tol_feas = 1e-6`, it is 19 iterations instead of 45.)
   time). See `dev/benchmarks/pendulum_paper_criterion.jl`.
 - **Constraints.** Only the dynamics drive `ν`. The nonlinearity of `g_noncvx` and `h_noncvx` is
   ignored.
+- **Controls that enter linearly.** With `use_trustregion_control = true`, a control that enters
+  the dynamics only linearly has `ν ≈ 0`, so its radius sits at the ceiling `δ_s · r_max` and it is
+  effectively unbounded, while the other controls can be held tight. On the Earth–Dionysus transfer
+  below, the throttle slack `Γ` (which drives only the mass flow) then exceeds `‖u‖`: the iterates
+  burn fuel without thrust to raise the acceleration `T/m` and reduce the defect penalty, and the
+  solve does not converge. Restricting the trust region to the other rows with `tr_u_rows` does not
+  by itself prevent this. There the paper's choice, no trust region on the thrust controls, works.
 
-## Example
+## Examples
+
+### CR3BP halo-to-halo transfer
 
 `examples/cr3bp/ex_scvxstar_cr3bp_state_dependent_tr.jl` solves the L2 halo-to-halo low-thrust
 transfer of the [Basic OCP](../ocp_basic_cr3bp.md) tutorial in both modes. It then plots the radii
@@ -174,3 +183,62 @@ solution = SCPLib.solve!(algo, prob, x_ref, u_ref; tol_opt = 1e-6, tol_feas = 1e
 The smallest position radius drops from about 5 at the ends of the transfer to about 0.17 in the
 middle (a factor of about 30), where the trajectory passes closest to the Moon. The velocity radii
 mostly sit at `Δ_max = 10` and dip only there, to about 4 at the lowest.
+
+### Earth–Dionysus transfer (paper §4.2)
+
+`examples/dionysus/ex_scvx_dionysus_state_dependent_tr.jl` reproduces the paper's low-thrust
+fuel-optimal transfer to asteroid Dionysus. The setup, in `examples/dionysus/dionysus_sdtr_setup.jl`,
+follows the paper:
+
+- State: modified equinoctial elements plus mass, `x = [p, f, g, h, k, L, m]`.
+- Control: the RTN throttle `u = [u_r, u_t, u_n, Γ]`, with `‖u[1:3]‖ ≤ Γ ≤ 1` and `ṁ = −c₂ Γ`.
+- Constants and boundary values from the paper's Table 4, with a fixed time of flight of 3534 d.
+- The terminal condition is linear in MEE (`x[1:6, N]` equals the target elements, with 5 extra
+  revolutions on `L`), so there is no `g_noncvx`.
+- The initial guess is the paper's Algorithm 2: six coasting arcs on orbits whose `(p, f, g, h, k)`
+  are spaced linearly from the Earth orbit to Dionysus' orbit. The arcs are joined and sampled at
+  `N` nodes, with `m = 1` and `u = 0`.
+- SCvx with the paper's settings (Table 1) and stopping rule, and no trust region on the controls.
+
+```julia
+algo = SCPLib.SCvx(nx, N; w = 1e3, rhos = (0.0, 0.25, 0.9), alphas = (2.0, 2.0),
+                   trust_region_type = :state_dependent, Δ0 = 1.0)
+solution = SCPLib.solve!(algo, prob, x_ref, u_ref; maxiter = 30, tol_feas = 1e-6, tol_step = 1e-3)
+```
+
+At `N = 200` (wall times after compilation, 24 threads):
+
+| Run | Iterations | Final mass | Wall time |
+|---|---|---|---|
+| Paper (DACX) | 21 | 2719.34 kg | — |
+| State-dependent, `δ_s0 = 1` | 15 | 2719.39 kg | 5.6 s |
+| Uniform, `Δ0 = 1` | 18 | 2719.39 kg | 2.1 s |
+| Uniform, `Δ0 = 0.1` | 20 | 2717.50 kg | 2.6 s |
+
+Without `tol_step`, the state-dependent run meets SCPLib's own optimality test at iteration 20,
+with the same mass. The thrust arcs match the paper's Fig. 11, and `δ_s` halves from 1 as in its
+Fig. 12.
+
+![State-dependent trust region on the Earth–Dionysus transfer: solution](../assets/dionysus_sdtr_solution.png)
+
+The radii follow the pattern of the paper's Fig. 13. In `p`, `f`, `g` and `L` they are small at
+pericenter, where the dynamics are fast, and large at apocenter, and the out-of-plane elements `h`
+and `k` differ from `L`. Their absolute size is about 4 times the paper's, because this run stops
+at `δ_s = 0.0625` while the paper's keeps halving to about 0.016 over its 21 iterations. The `h`
+and `k` radii are capped at `δ_s · r_max` by `tr_shape_bounds`; the paper has no cap.
+
+![State-dependent trust region on the Earth–Dionysus transfer: radii](../assets/dionysus_sdtr_radii.png)
+
+On this problem the uniform trust region does as well as the state-dependent one, at about a third
+of the wall time. `dev/benchmarks/dionysus_sdtr.jl` repeats the paper's Fig. 14 study over
+`N ∈ {50, 100, 200}` and an initial size in `{0.1, 0.5, 1}`:
+
+- Both modes stop by the step rule in 9 of 9 runs. The paper reports 90 % success for uniform SCvx
+  and 100 % for its state-dependent method.
+- Started at `δ_s0 = 0.1`, the state-dependent mode ends at worse local optima (2655 kg at
+  `N = 100`, 2601 kg at `N = 200`). The uniform mode stays between 2686 and 2719 kg.
+- The final mass grows with the mesh: about 2696 kg at `N = 50`, 2713–2715 kg at `N = 100` and
+  2719.4 kg at `N = 200`.
+
+A trust region on the controls hurts both modes here. Uniform runs end at 2510–2646 kg, and the
+state-dependent run breaks down (see "Controls that enter linearly" above).

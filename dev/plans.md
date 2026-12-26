@@ -751,7 +751,7 @@ provisional until step 3 reproduces them.
 | Fig. 13 should use `info[:Δ][end]` | Accepted |
 | Nits: c1 in kN, TU check 7e-11, mass bound only at z_N in the paper, use `cpu_times` | Accepted |
 
-### Adversarial review of step 1 (setup and guess, `fdcbdba`) (2026-12-25): disposition
+### Adversarial review of step 1 (setup and guess, `e52b135`) (2026-12-25): disposition
 
 No bugs. Verified: constants (μ − 1 = 1.3e-10, c1 = 0.013491, c2 = 0.013653), Table 4 transcription,
 MEE round trip (≤ 2e-14) and conventions, the MEE dynamics against a Cartesian two-body + RTN thrust
@@ -772,7 +772,7 @@ propagation (3e-15), the arc durations against Kepler's equation (7e-11), node s
 The setup moved to `examples/dionysus/dionysus_sdtr_setup.jl` in step 3, so that the example and
 `dev/benchmarks/dionysus_sdtr.jl` share it; the fixes were applied there.
 
-### Adversarial review of step 2 (`info[:ρ]`, `defcd60`) (2026-12-25): disposition
+### Adversarial review of step 2 (`info[:ρ]`, `2268b41`) (2026-12-25): disposition
 
 No bugs. Verified: every exit path keeps the new keys in step with `:J0`/`:accept`/`n_iter` (only
 `:CPFailed` exits before the push, and pushes nothing anywhere); 84 solves from 9 test files are
@@ -786,7 +786,7 @@ byte-identical to `HEAD^` (iterates, info, 560 log lines); 9 of 10 mutants kille
 | "one entry per iteration" ambiguous (`:cpu_times` differs) | Fixed: "`solution.n_iter` entries, only with `store_iterates`" |
 | FixedTRW / ProxLinear consistency, invariance test could compare ρ | Not done (outside the spec) |
 
-### Adversarial review of step 3 (runs and plots, `44f091b`) (2026-12-25): disposition
+### Adversarial review of step 3 (runs and plots, `f45c98f`) (2026-12-25): disposition
 
 Verified: configurations (paper `rhos`/`alphas`/`w` for all, `Δ0_u = Δ0` for U-xu only, `tol_step`
 on all 7 states), no state leaking between runs (fresh problem/algorithm, copies of the guess, the
@@ -876,3 +876,12 @@ not converged (Γ−‖u‖ 0.57).
    off), besides the other differences listed in the plan; its 1986 kg is not comparable.
 8. Not reproduced / not checked: the paper's 21 iterations (ours 15; its ρ history alternates more,
    Fig. 12); the CPU time (48 s, MATLAB/DA, not comparable); the paper's exact N and dry mass.
+
+### Docs (2026-12-26)
+
+User decision: add the Dionysus results to the docs. Added "Earth–Dionysus transfer (paper §4.2)"
+under "Examples" in `docs/src/advanced/state_dependent_trust_region.md` (setup, N = 200 table,
+Figs. 11 and 13 style plots copied to `docs/src/assets/dionysus_sdtr_*.png`, the uniform-does-as-well
+and sweep findings), a caveat "Controls that enter linearly" (the SD-xu breakdown), and a pointer
+from `docs/src/examples/example_dionysus.md` (whose problem uses the ephemeris target, not Table 4).
+`dev/handoff.md` was removed from the branch history (it was never pushed).
