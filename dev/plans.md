@@ -381,8 +381,8 @@ i.e. on every relinearization.
 ### Step 7: step-size stopping test (decisions of 2026-12-25)
 
 User decisions on the revised open questions: (1) add a step-size stopping option — yes;
-(2) make the pendulum test strict — yes; (3) tied-row aggregation — explanation requested, not
-decided; (4) keep `tr_shape_bounds = (1e-3, 1e3)`.
+(2) make the pendulum test strict — yes; (3) tied-row aggregation — skipped (after an
+explanation; it departs from the paper); (4) keep `tr_shape_bounds = (1e-3, 1e3)`.
 
 As implemented:
 - `solve!(::SCvx)` and `solve!(::SCvxStar)` take `tol_step` (states) and `tol_step_u` (control
@@ -475,6 +475,8 @@ post-`4aa6542` docstrings against the code.
 - `ν` contributions from `g_noncvx` / `h_noncvx`.
 - User-supplied analytic `f_yy`; exploiting STT symmetry (`Ψ[i,a,b] = Ψ[i,b,a]`).
 - Per-variable scaling of `ν`.
+- Tied-row aggregation (one σ radius from the ratio of sums over segments; departs from the paper,
+  skipped 2026-12-25).
 - `FixedTRW` with fixed `δ_s`.
 
 ### Adversarial review of the plan (2026-12-25): disposition
@@ -543,12 +545,15 @@ Uniform-mode iterate histories are still bit-identical to before step 3 after th
 
 - **State:** branch `19-state-dependent-trust-region`. Steps 0–6 are done, each adversarially
   reviewed, with dispositions recorded above. Local commits from `0b34f57` (step 4) onward are not
-  pushed; the user pushes. `docs/build` is tracked but was not rebuilt or committed. The paper PDF is
+  pushed; the user pushes. `docs/build` is tracked but stale; CI rebuilds it, so leave it alone. The paper PDF is
   in `dev/ref/` (untracked, 6 MB).
 - **Next steps, in order:**
-  1. Step 7 (step-size stopping, strict pendulum test) is done and reviewed (disposition above). Decision 3 (tied-row aggregation) was explained to the user and is still open.
-  2. Before merge: run the full suite, rebuild the docs (`julia --project=docs docs/make.jl`), and
-     decide with the user whether to commit `docs/build`. Then open the PR to `main` (the user pushes).
+  1. Step 7 (step-size stopping, strict pendulum test) is done and reviewed (disposition above).
+     All open decisions are settled (tied-row aggregation skipped).
+  2. Before merge: run the full suite and check that the docs build (`julia --project=docs docs/make.jl`).
+     Don't commit `docs/build`: the `docs` workflow rebuilds it from source on push to `main` and
+     deploys that build to GitHub Pages (the tracked copy is stale). Then open the PR to `main`
+     (the user pushes).
   3. Later items (out of scope for v1) are listed under "Later" above.
 - **Workflow the user asked for:** for each step, implement it, commit it, then run an
   adversarial review (a fresh agent given the code and spec, not your conclusions). Fix the
