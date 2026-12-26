@@ -409,6 +409,27 @@ As implemented:
 - Docs: `converged_by` table and warning in `docs/src/algorithms/scvxstar.md`, the SCvx page, the
   state-dependent page (settings and caveat).
 
+### Adversarial review of step 7 (2026-12-25): disposition
+
+The reviewer found no correctness bugs. Checks that passed:
+- **Default path:** with both keywords `nothing`, the log and iterate histories of `HEAD^` and
+  `HEAD` are identical, apart from CPU times (4 configurations, incl. the state-dependent pendulum).
+- **Comparison target:** the step is compared with the reference it replaces.
+- **Shapes:** forward-backward SCvx*, a `MixedProblem` with `NaN` slots, and Adjoint references.
+- **Precedence:** `:null` and `:step` cannot both fire.
+- **Pendulum numbers:** match those recorded above.
+- **Mutation testing:** 11 mutants, 3 survived (M1, M2, M7 below).
+
+| Finding | Disposition |
+|---|---|
+| Test gap: dropping `χ ≤ tol_feas` survives (toy χ ≈ 1e-20) | Fixed: `dx = u + u³` toy with `tol_feas = 1e-12`, `tol_step = Inf` must not stop by `:step`. Kills M1 |
+| Test gap: dropping `accept` survives | Fixed: wrong-sign-cache toy, every ratio step rejected, `tol_feas = 1.0`; must not stop by `:step`. Kills M2 |
+| Test gap: `:step` first in the `converged_by` chain survives | Fixed: `tol_J0 = 10` with `tol_step = Inf` must report `:tol_J0`. Kills M7. The old "precedence" block re-commented (zero tolerance) |
+| Doc: an all-`Inf` test (or `tol_step_u` with `nu = 0`) checks nothing; forward-backward `x` has only the end nodes | Documented in both docstrings (no warning added) |
+| Doc: state-dependent page said `solve!` "does the same" as the paper | Fixed: says it also requires an accepted ratio step with `χ ≤ tol_feas` and uses `≤` where the paper uses `<` |
+| Nit: `tol_step = true` accepted as 1.0; validation ran after `prepare_trust_region_mode!` | Fixed: `Bool` (scalar or vector) → `ArgumentError`; validation moved first. A `Vector{Any}` / matrix still raises a `TypeError` from the keyword type (accepted) |
+| Nit: `@test sol.n_iter <= maxiter` in the pendulum test cannot fail | Removed (the bound is the `maxiter` passed to `solve!`) |
+
 ### Adversarial review of steps 4–5 code (2026-12-25): disposition
 
 The reviewer confirmed, by probes: uniform-mode iterates *and* `verbosity = 1` log output are
@@ -525,8 +546,7 @@ Uniform-mode iterate histories are still bit-identical to before step 3 after th
   pushed; the user pushes. `docs/build` is tracked but was not rebuilt or committed. The paper PDF is
   in `dev/ref/` (untracked, 6 MB).
 - **Next steps, in order:**
-  1. Step 7 (step-size stopping, strict pendulum test) is done; see "Step 7" above for its review
-     disposition. Decision 3 (tied-row aggregation) was explained to the user and is still open.
+  1. Step 7 (step-size stopping, strict pendulum test) is done and reviewed (disposition above). Decision 3 (tied-row aggregation) was explained to the user and is still open.
   2. Before merge: run the full suite, rebuild the docs (`julia --project=docs docs/make.jl`), and
      decide with the user whether to commit `docs/build`. Then open the PR to `main` (the user pushes).
   3. Later items (out of scope for v1) are listed under "Later" above.

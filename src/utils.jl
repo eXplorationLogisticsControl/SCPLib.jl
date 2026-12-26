@@ -233,16 +233,18 @@ end
 Per-row step tolerances from the `tol_step` / `tol_step_u` keyword of `solve!`: `nothing` stays
 `nothing` (rows not checked), a scalar applies to all `n` rows, and a vector gives one tolerance
 per row (`Inf` leaves a row unchecked). Throws an `ArgumentError` on a negative or `NaN`
-tolerance, or a vector whose length is not `n`.
+tolerance, a `Bool`, or a vector whose length is not `n`.
 """
 step_tolerance_vector(::Nothing, ::Int, ::AbstractString) = nothing
 
 function step_tolerance_vector(tol::Real, n::Int, name::AbstractString)
+    tol isa Bool && throw(ArgumentError("$name must be a number, not a Bool"))
     tol >= 0 || throw(ArgumentError("$name must be ≥ 0 (got $tol)"))     # also rejects NaN
     return fill(Float64(tol), n)
 end
 
 function step_tolerance_vector(tol::AbstractVector{<:Real}, n::Int, name::AbstractString)
+    eltype(tol) <: Bool && throw(ArgumentError("$name entries must be numbers, not Bools"))
     length(tol) == n || throw(ArgumentError("$name must have one entry per row ($n), got $(length(tol))"))
     all(t -> t >= 0, tol) || throw(ArgumentError("$name entries must be ≥ 0 (got $tol)"))
     return Float64.(collect(tol))

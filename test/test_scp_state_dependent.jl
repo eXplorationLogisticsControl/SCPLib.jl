@@ -274,23 +274,22 @@ function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
         @test sol.x[1:2, N] ≈ [π, 0.0] atol = 1e-8
         @test all(abs.(sol.u[1, :]) .<= 1.0 + 1e-6)
     end
-    function check_paper_stop(sol, maxiter)
+    function check_paper_stop(sol)       # (within the `maxiter` passed to `solve!`)
         @test sol.status == :Optimal
         @test sol.info[:converged_by] == :step
-        @test sol.n_iter <= maxiter
     end
 
     # SCvx (the paper's algorithm), fixed time (σ = 5π)
     prob, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = false)
     sol_s = SCPLib.solve!(SCPLib.SCvx(3, N; paper...), prob, x_ref, u_ref; paper_stop..., maxiter = 30)
-    check_paper_stop(sol_s, 30)
+    check_paper_stop(sol_s)
     check_swingup(prob, sol_s)
     @test abs(sol_s.info[:J0][end] - 4.534) <= 0.05
 
     # SCvx, free time (σ tied across segments, bounded by the control trust region)
     prob, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = true)
     sol_f = SCPLib.solve!(SCPLib.SCvx(3, N; paper...), prob, x_ref, u_ref; paper_stop..., maxiter = 30)
-    check_paper_stop(sol_f, 30)
+    check_paper_stop(sol_f)
     check_swingup(prob, sol_f)
     @test abs(sol_f.info[:J0][end] - 4.537) <= 0.05
     @test all(sol_f.u[3, :] .≈ sol_f.u[3, 1]) && 15.5 <= sol_f.u[3, 1] <= 15.8
@@ -298,7 +297,7 @@ function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
     # SCvx*, free time: needs more iterations under the same rule (46 at the time of writing)
     prob, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = true)
     sol_x = SCPLib.solve!(SCPLib.SCvxStar(3, N; paper...), prob, x_ref, u_ref; paper_stop..., maxiter = 60)
-    check_paper_stop(sol_x, 60)
+    check_paper_stop(sol_x)
     check_swingup(prob, sol_x)
     @test 4.45 <= sol_x.info[:J0][end] <= 4.65
     @test all(sol_x.u[3, :] .≈ sol_x.u[3, 1]) && sol_x.u[3, 1] > 0

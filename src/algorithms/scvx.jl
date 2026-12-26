@@ -234,6 +234,9 @@ Solve non-convex OCP with SCvx algorithm
   Bernardini, Baresi & Armellin (2024), e.g. `tol_step = 1e-3` on the states and
   `tol_step_u = 1e-2` on a time-dilation row. Like `small_step_convergence` it is not a
   stationarity certificate: it also passes when the trust-region has become small.
+  If every checked row is `Inf` (or `tol_step_u` is given with `nu = 0`) the test checks nothing and
+  fires on the first accepted feasible ratio step. With forward-backward shooting `x` holds only
+  the two end nodes, so put the check on `tol_step_u`.
   `solution.info[:converged_by]` is then `:step`
 
 # Step classification and termination
@@ -278,12 +281,12 @@ function solve!(
     tol_step::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
     tol_step_u::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
 )
-    # validates the state-dependent mode and sets the nonlinearity-index flag of `prob` (both modes)
-    prepare_trust_region_mode!(algo, prob; verbosity = verbosity)
     # per-row step tolerances (`nothing`: not checked); validated before anything is changed
     tol_step_x_rows = step_tolerance_vector(tol_step, prob.nx, "tol_step")
     tol_step_u_rows = step_tolerance_vector(tol_step_u, prob.nu, "tol_step_u")
     check_step = !(isnothing(tol_step_x_rows) && isnothing(tol_step_u_rows))
+    # validates the state-dependent mode and sets the nonlinearity-index flag of `prob` (both modes)
+    prepare_trust_region_mode!(algo, prob; verbosity = verbosity)
     ensure_trust_region_control!(algo, prob)
     clamp_trust_region!(algo)
     if algo.use_trustregion_control

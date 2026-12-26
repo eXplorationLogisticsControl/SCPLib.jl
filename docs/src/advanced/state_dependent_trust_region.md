@@ -83,8 +83,10 @@ Without `use_trustregion_control`, the controls (including σ) are unbounded; `s
 this when `nu > 0`.
 
 The paper stops once an accepted step is small: at most `1e-3` in every state and `1e-2` in σ
-(Algorithm 1, Table 1). `solve!` does the same with `tol_step` (states) and `tol_step_u` (control
-rows), each a scalar or a vector with one entry per row (`Inf` skips a row):
+(Algorithm 1, Table 1). `solve!` applies the same test with `tol_step` (states) and `tol_step_u`
+(control rows), each a scalar or a vector with one entry per row (`Inf` skips a row). It also
+requires the step to be an accepted ratio step (not a restoration step) with `χ ≤ tol_feas`, and it
+compares with `≤` where the paper uses `<`:
 
 ```julia
 sol = SCPLib.solve!(algo, prob, x_ref, u_ref; tol_step = 1e-3,

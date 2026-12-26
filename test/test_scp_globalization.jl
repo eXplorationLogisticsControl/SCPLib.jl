@@ -377,6 +377,8 @@ function test_step_tolerance()
     @test isnothing(SCPLib.step_tolerance_vector(nothing, 3, "tol_step"))
     @test SCPLib.step_tolerance_vector(1e-3, 2, "tol_step") == [1e-3, 1e-3]
     @test SCPLib.step_tolerance_vector([1, Inf], 2, "tol_step") == [1.0, Inf]
+    @test_throws ArgumentError SCPLib.step_tolerance_vector(true, 2, "tol_step")
+    @test_throws ArgumentError SCPLib.step_tolerance_vector([true, false], 2, "tol_step")
     @test_throws ArgumentError SCPLib.step_tolerance_vector(-1.0, 2, "tol_step")
     @test_throws ArgumentError SCPLib.step_tolerance_vector(NaN, 2, "tol_step")
     @test_throws ArgumentError SCPLib.step_tolerance_vector([1.0], 2, "tol_step")
@@ -427,7 +429,37 @@ function test_step_tolerance()
         @test sol.n_iter == 2
     end
 
-    # the regular tests keep precedence: the default TR reaches the optimum, a null step follows
+    @test_throws ArgumentError SCPLib.solve!(SCPLib.SCvx(1, 2), _glob_lin_problem()...; verbosity = verbosity,
+                                             tol_step = true)       # Bool is a Real, but rejected
+
+    for (make_tiny, make_wide) in (
+            (() -> SCPLib.SCvxStar(1, 2; w0 = 1e3, Δ0 = 1e-2, alphas = (2.0, 1.0)),
+             () -> SCPLib.SCvxStar(1, 2; w0 = 1e2, l1_penalty = true, Δ_bounds = (1e-4, 10.0))),
+            (() -> SCPLib.SCvx(1, 2; w = 1e3, Δ0 = 1e-2, alphas = (2.0, 1.0)),
+             () -> SCPLib.SCvx(1, 2; w = 1e3, Δ_bounds = (1e-4, 10.0))))
+        # an accepted step that violates the dynamics (dx = u + u³, χ ≈ 1e-6 > tol_feas) does not stop
+        prob, x_ref, u_ref = _glob_problem(_glob_cub!, (x, u) -> -x[1, 2]; x2_ub = 1.0)
+        sol = SCPLib.solve!(make_tiny(), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 5, tol_feas = 1e-12,
+                            tol_step = Inf)
+        @test any(sol.info[:accept])
+        @test get(sol.info, :converged_by, nothing) != :step
+        @test sol.n_iter == 5
+
+        # a rejected ratio step does not stop, even when feasible (loose tol_feas) and small
+        prob, x_ref, u_ref = _glob_lin_problem(set_dynamics_cache! = _glob_wrong_sign_cache!)
+        sol = SCPLib.solve!(make_wide(), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 100, tol_feas = 1.0,
+                            tol_step = Inf)
+        @test !any(sol.info[:accept])
+        @test get(sol.info, :converged_by, nothing) != :step
+
+        # precedence: tol_J0 (met on the first step) is reported before :step
+        prob, x_ref, u_ref = _glob_lin_problem()
+        sol = SCPLib.solve!(make_tiny(), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 5, tol_J0 = 10.0,
+                            tol_step = Inf)
+        @test sol.info[:converged_by] == :tol_J0
+    end
+
+    # a zero tolerance never fires on a moving step, and leaves the regular tests in charge
     prob, x_ref, u_ref = _glob_lin_problem()
     sol = SCPLib.solve!(SCPLib.SCvxStar(1, 2; w0 = 10.0), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 100,
                         tol_step = 0.0)
