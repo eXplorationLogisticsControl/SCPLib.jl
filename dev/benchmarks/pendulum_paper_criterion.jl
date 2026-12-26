@@ -2,7 +2,8 @@
 #
 # The paper (Algorithm 1, Table 1) stops when the accepted step is small: max|ẑ − z*| < tol_z = 1e-3
 # over the states θ, ψ and |σ̂ − σ*| < tol_σ = 1e-2, with at most N_max = 30 iterations. SCPLib stops
-# on optimality (tol_opt) and feasibility instead. This script runs SCvx and SCvx* with δ_s0 = Δ0 = 1
+# on optimality (tol_opt) and feasibility by default; `solve!(...; tol_step, tol_step_u)` applies the
+# paper's rule (used by the pendulum test). This script instead runs SCvx and SCvx* with δ_s0 = Δ0 = 1
 # for 300 iterations, records the reference after every iteration, and reports the first iteration
 # at which the paper's rule is met and the cost there. Paper (DACX): 21 iterations, J = 4.537
 # (free time, σ = 15.680) and 4.534 (fixed time). Run from the repository root (≈ 2 min):

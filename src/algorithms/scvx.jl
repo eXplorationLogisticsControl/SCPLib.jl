@@ -225,6 +225,16 @@ Solve non-convex OCP with SCvx algorithm
   test, not a stationarity certificate: it also passes when the trust-region has shrunk. Use it
   when the trust-region is deliberately kept small (e.g. a frozen radius on a time-dilation
   control), so it stays active; `solution.info[:converged_by]` is then `:small_step`
+- `tol_step`, `tol_step_u`: step-size stopping test (off by default, `nothing`). Return `:Optimal`
+  on an accepted ratio step with `χ ≤ tol_feas` whose change from the reference is within
+  `max_k |x[i,k] - x_ref[i,k]| ≤ tol_step[i]` for every state `i` and
+  `max_k |u[i,k] - u_ref[i,k]| ≤ tol_step_u[i]` for every control row `i`. Each is `nothing`
+  (that block is not checked), a scalar for all rows, or a vector with one entry per row (`Inf`
+  leaves a row unchecked); the test is on when either is given. This is the stopping rule of
+  Bernardini, Baresi & Armellin (2024), e.g. `tol_step = 1e-3` on the states and
+  `tol_step_u = 1e-2` on a time-dilation row. Like `small_step_convergence` it is not a
+  stationarity certificate: it also passes when the trust-region has become small.
+  `solution.info[:converged_by]` is then `:step`
 
 # Step classification and termination
 Steps are classified as in `solve!(::SCvxStar, ...)` (restoration step from a convex-infeasible
@@ -233,7 +243,8 @@ the current iterate, so a rejected candidate is never returned. Termination stat
 - `:Optimal`: an accepted step that is not bounded by the trust-region (see `tol_tr_dual`) has
   `|ΔJ| ≤ tol_opt` and `χ ≤ tol_feas` (`:ratio`); or the reference is a feasible stationary point
   of the subproblem (`:null`); or `J0 ≤ tol_J0` with `χ ≤ tol_feas` (`:tol_J0`); or, with
-  `small_step_convergence = true`, the small-step test passes (`:small_step`). The test that
+  `small_step_convergence = true`, the small-step test passes (`:small_step`); or, with
+  `tol_step` / `tol_step_u`, the step-size test passes (`:step`). The test that
   fired is stored in `solution.info[:converged_by]`
 - `:InfeasibleStationary`: the reference is a stationary point of the penalized problem
   (`ΔL ≈ 0`) but violates the non-convex constraints (Mao et al. 2018); increase `w`
@@ -264,9 +275,15 @@ function solve!(
     tol_ΔL_null::Float64 = 1e-3,
     tol_tr_dual::Float64 = tol_opt,
     small_step_convergence::Bool = false,
+    tol_step::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
+    tol_step_u::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
 )
     # validates the state-dependent mode and sets the nonlinearity-index flag of `prob` (both modes)
     prepare_trust_region_mode!(algo, prob; verbosity = verbosity)
+    # per-row step tolerances (`nothing`: not checked); validated before anything is changed
+    tol_step_x_rows = step_tolerance_vector(tol_step, prob.nx, "tol_step")
+    tol_step_u_rows = step_tolerance_vector(tol_step_u, prob.nu, "tol_step_u")
+    check_step = !(isnothing(tol_step_x_rows) && isnothing(tol_step_u_rows))
     ensure_trust_region_control!(algo, prob)
     clamp_trust_region!(algo)
     if algo.use_trustregion_control
@@ -315,6 +332,10 @@ function solve!(
         @printf("   Feasibility tolerance tol_feas : % 1.2e\n", tol_feas)
         @printf("   Optimality tolerance tol_opt   : % 1.2e\n", tol_opt)
         @printf("   Objective tolerance tol_J0     : % 1.2e\n", tol_J0)
+        if check_step
+            @printf("   Step tolerance tol_step (x)    :  %s\n", isnothing(tol_step) ? "-" : string(tol_step))
+            @printf("   Step tolerance tol_step_u (u)  :  %s\n", isnothing(tol_step_u) ? "-" : string(tol_step_u))
+        end
         @printf("   Penalty weight w               : % 1.2e\n", algo.w)
         @printf("   Warmstart primal               :  %s\n", warmstart_primal ? "Yes" : "No")
         @printf("   Warmstart dual                 :  %s\n", warmstart_dual ? "Yes" : "No")
@@ -463,11 +484,17 @@ function solve!(
         # opt-in small-step test for a step bounded by the trust-region (not a stationarity certificate)
         converged_small = small_step_convergence && step_kind == :ratio && accept && tr_active &&
                           (abs(ΔJ) <= tol_opt) && (ΔL <= tol_opt) && (χ <= tol_feas)
-        if converged_ratio || converged_null || reached_J0 || converged_small
+        # opt-in step-size test (tol_step / tol_step_u) on an accepted step, against the reference
+        # it replaces (x_ref, u_ref are only overwritten below); not a stationarity certificate
+        converged_step  = check_step && step_kind == :ratio && accept && (χ <= tol_feas) &&
+                          step_within_tolerance(_x, x_ref, tol_step_x_rows) &&
+                          step_within_tolerance(_u, u_ref, tol_step_u_rows)
+        if converged_ratio || converged_null || reached_J0 || converged_small || converged_step
             solution.status = :Optimal
             solution.info[:converged_by] = converged_ratio ? :ratio :
                                            converged_null  ? :null  :
-                                           reached_J0      ? :tol_J0 : :small_step
+                                           reached_J0      ? :tol_J0 :
+                                           converged_small ? :small_step : :step
             push!(solution.info[:cpu_times][:time_iter_total], time() - tcpu_start_iter)
             break
         end

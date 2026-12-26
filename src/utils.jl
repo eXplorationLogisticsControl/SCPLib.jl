@@ -225,3 +225,45 @@ function constraint_violation(prob::OptimalControlProblem, g_dynamics, g_noncvx,
     end
     return χ
 end
+
+
+"""
+    step_tolerance_vector(tol, n, name) -> Union{Nothing,Vector{Float64}}
+
+Per-row step tolerances from the `tol_step` / `tol_step_u` keyword of `solve!`: `nothing` stays
+`nothing` (rows not checked), a scalar applies to all `n` rows, and a vector gives one tolerance
+per row (`Inf` leaves a row unchecked). Throws an `ArgumentError` on a negative or `NaN`
+tolerance, or a vector whose length is not `n`.
+"""
+step_tolerance_vector(::Nothing, ::Int, ::AbstractString) = nothing
+
+function step_tolerance_vector(tol::Real, n::Int, name::AbstractString)
+    tol >= 0 || throw(ArgumentError("$name must be ≥ 0 (got $tol)"))     # also rejects NaN
+    return fill(Float64(tol), n)
+end
+
+function step_tolerance_vector(tol::AbstractVector{<:Real}, n::Int, name::AbstractString)
+    length(tol) == n || throw(ArgumentError("$name must have one entry per row ($n), got $(length(tol))"))
+    all(t -> t >= 0, tol) || throw(ArgumentError("$name entries must be ≥ 0 (got $tol)"))
+    return Float64.(collect(tol))
+end
+
+
+"""
+    step_within_tolerance(z, z_ref, tol) -> Bool
+
+Whether `max_k |z[i,k] - z_ref[i,k]| ≤ tol[i]` for every row `i` (the step-size test of
+`tol_step` / `tol_step_u`). Entries where `z` or `z_ref` is `NaN` (unused control slots) are
+skipped. `tol === nothing` always passes.
+"""
+step_within_tolerance(z, z_ref, ::Nothing) = true
+
+function step_within_tolerance(z::AbstractMatrix, z_ref::AbstractMatrix, tol::Vector{Float64})
+    @assert size(z) == size(z_ref) && size(z, 1) == length(tol) "step_within_tolerance: size mismatch"
+    for k in axes(z, 2), i in axes(z, 1)
+        d = abs(z[i, k] - z_ref[i, k])
+        isnan(d) && continue
+        d <= tol[i] || return false
+    end
+    return true
+end

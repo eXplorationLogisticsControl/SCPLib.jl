@@ -9,6 +9,7 @@ Tests for the trust-region globalization of SCvx* / SCvx / ProxLinear
        stall exit at the trust-region lower bound returns the reference; `:InfeasibleStationary`
 - dual test on the trust region (`trust_region_dual_bound`, `trust_region_limiting`) and the
   opt-in `small_step_convergence` for a trust region that stays active
+- opt-in step-size stopping test (`tol_step`, `tol_step_u`)
 """
 
 using Clarabel
@@ -371,6 +372,71 @@ function test_small_step_convergence()
 end
 
 
+function test_step_tolerance()
+    # helpers
+    @test isnothing(SCPLib.step_tolerance_vector(nothing, 3, "tol_step"))
+    @test SCPLib.step_tolerance_vector(1e-3, 2, "tol_step") == [1e-3, 1e-3]
+    @test SCPLib.step_tolerance_vector([1, Inf], 2, "tol_step") == [1.0, Inf]
+    @test_throws ArgumentError SCPLib.step_tolerance_vector(-1.0, 2, "tol_step")
+    @test_throws ArgumentError SCPLib.step_tolerance_vector(NaN, 2, "tol_step")
+    @test_throws ArgumentError SCPLib.step_tolerance_vector([1.0], 2, "tol_step")
+    @test_throws ArgumentError SCPLib.step_tolerance_vector([1.0, NaN], 2, "tol_step")
+    @test SCPLib.step_within_tolerance([1.0 2.0], [1.0 1.5], nothing)
+    @test SCPLib.step_within_tolerance([1.0 2.0], [1.0 1.5], [0.5])
+    @test !SCPLib.step_within_tolerance([1.0 2.0], [1.0 1.5], [0.4])
+    @test SCPLib.step_within_tolerance([1.0 2.0; 0.0 9.0], [1.0 1.5; 0.0 0.0], [0.5, Inf])   # Inf: row unchecked
+    @test !SCPLib.step_within_tolerance([1.0 2.0; 0.0 9.0], [1.0 1.5; 0.0 0.0], [Inf, 1.0])  # per row
+    @test SCPLib.step_within_tolerance([1.0 NaN], [1.0 5.0], [0.0])                         # NaN slots skipped
+
+    # a frozen tiny TR: each accepted step moves x₂ (and u) by 1e-5, bounded by the TR, so the
+    # default tests never fire (see test_small_step_convergence)
+    for make_algo in (() -> SCPLib.SCvxStar(1, 2; w0 = 10.0, Δ0 = 1e-5, alphas = (2.0, 1.0)),
+                      () -> SCPLib.SCvx(1, 2; w = 1e3, Δ0 = 1e-5, alphas = (2.0, 1.0)))
+        run(; kw...) = begin
+            prob, x_ref, u_ref = _glob_lin_problem()
+            SCPLib.solve!(make_algo(), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 5, tol_opt = 1e-4, kw...)
+        end
+        for kw in ((; tol_step = 1e-4), (; tol_step = [1e-4]), (; tol_step_u = 1e-4),
+                   (; tol_step = 1e-4, tol_step_u = 1e-4), (; tol_step = Inf))
+            sol = run(; kw...)
+            @test sol.status == :Optimal
+            @test sol.info[:converged_by] == :step
+            @test sol.n_iter == 1
+            @test sol.x[1, 2] ≈ 1e-5 atol = 1e-8
+        end
+        # a step larger than either tolerance does not stop (both blocks must pass)
+        for kw in ((; tol_step = 1e-6), (; tol_step_u = 1e-6), (; tol_step = 1e-4, tol_step_u = 1e-6),
+                   (; tol_step = 1e-6, tol_step_u = 1e-4))
+            sol = run(; kw...)
+            @test sol.status == :Feasible
+            @test !haskey(sol.info, :converged_by)
+            @test sol.n_iter == 5
+        end
+        # validation before solving
+        @test_throws ArgumentError run(; tol_step = -1.0)
+        @test_throws ArgumentError run(; tol_step = [1e-3, 1e-3])
+        @test_throws ArgumentError run(; tol_step_u = NaN)
+
+        # a restoration step (convex-infeasible initial guess, x₁ ≠ 0) is not tested; the next one is
+        prob, x_ref, u_ref = _glob_lin_problem(; x_ref = [1e-5 0.0])
+        @test !SCPLib.reference_convex_feasible(prob, x_ref, u_ref; atol = 1e-6)
+        sol = SCPLib.solve!(make_algo(), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 5, tol_opt = 1e-4,
+                            tol_step = Inf)
+        @test sol.status == :Optimal
+        @test sol.info[:converged_by] == :step
+        @test sol.n_iter == 2
+    end
+
+    # the regular tests keep precedence: the default TR reaches the optimum, a null step follows
+    prob, x_ref, u_ref = _glob_lin_problem()
+    sol = SCPLib.solve!(SCPLib.SCvxStar(1, 2; w0 = 10.0), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 100,
+                        tol_step = 0.0)
+    @test sol.status == :Optimal
+    @test sol.info[:converged_by] in (:ratio, :null)
+    @test sol.x[1, 2] ≈ 1.0 atol = 1e-6
+end
+
+
 @testset "SCP globalization" begin
     @testset "classify_step" begin test_classify_step() end
     @testset "restoration step (M2)" begin test_restoration_step() end
@@ -383,4 +449,5 @@ end
     @testset "u trust region without nu (M9)" begin test_trust_region_control_without_nu() end
     @testset "trust-region dual test" begin test_trust_region_dual_bound() end
     @testset "small-step convergence (opt-in)" begin test_small_step_convergence() end
+    @testset "step-size stopping test (opt-in)" begin test_step_tolerance() end
 end

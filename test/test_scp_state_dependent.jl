@@ -255,18 +255,18 @@ end
 
 
 """
-Pendulum benchmark (paper §4.1), N = 100, paper settings (`rhos = (0, 0.25, 0.9)`, `alphas = (2, 2)`,
-`δ_s0 = 1`, control trust region on σ only). In state-dependent mode SCPLib's SCvx/SCvx* do not
-converge on this problem (they creep with ρ inside the "keep" band until `maxiter`; see
-"Step 5 benchmark findings" in `dev/plans.md` and `dev/benchmarks/pendulum_sdtr.jl`), so this
-checks a feasible swing-up with a sensible cost, and marks convergence as `@test_broken`. (The paper
-stops on a small step instead, `max|Δx| < 1e-3`. By that rule SCvx with `δ_s0 = 1` stops after 25
-iterations with J ≈ 4.53–4.55, vs. the paper's 21 and 4.537; see
-`dev/benchmarks/pendulum_paper_criterion.jl`.)
+Pendulum benchmark (paper §4.1), N = 100, with the paper's settings and stopping rule (Algorithm 1,
+Table 1): `rhos = (0, 0.25, 0.9)`, `alphas = (2, 2)`, `δ_s0 = 1`, control trust region on σ only,
+stop once an accepted step moves θ, ψ by at most 1e-3 and σ by at most 1e-2 (`tol_step`,
+`tol_step_u`), at most 30 iterations. Paper (DACX): 21 iterations, J = 4.537 (free time, σ = 15.680)
+and 4.534 (fixed time). Without the step-size test the state-dependent solves do not meet SCPLib's
+optimality test within 300 iterations (see "Step 5 benchmark findings" in `dev/plans.md`).
 """
 function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
     N = 100
-    paper = (; rhos = (0.0, 0.25, 0.9), alphas = (2.0, 2.0), use_trustregion_control = true, tr_u_rows = [3])
+    paper = (; rhos = (0.0, 0.25, 0.9), alphas = (2.0, 2.0), use_trustregion_control = true, tr_u_rows = [3],
+             trust_region_type = :state_dependent, Δ0 = 1.0)
+    paper_stop = (; tol_step = [1e-3, 1e-3, Inf], tol_step_u = [Inf, Inf, 1e-2], tol_opt = 1e-6, verbosity)
     function check_swingup(prob, sol)
         _, g_dyn = SCPLib.get_trajectory(prob, sol.x, sol.u)
         @test maximum(abs.(g_dyn)) <= 1e-6
@@ -274,30 +274,35 @@ function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
         @test sol.x[1:2, N] ≈ [π, 0.0] atol = 1e-8
         @test all(abs.(sol.u[1, :]) .<= 1.0 + 1e-6)
     end
+    function check_paper_stop(sol, maxiter)
+        @test sol.status == :Optimal
+        @test sol.info[:converged_by] == :step
+        @test sol.n_iter <= maxiter
+    end
 
-    # fixed time (σ = 5π): compared with SCPLib's own uniform-mode result
-    prob_u, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = false)
-    sol_u = SCPLib.solve!(SCPLib.SCvx(3, N; paper..., Δ0 = 0.1, Δ0_u = 0.1), prob_u, x_ref, u_ref;
-                          verbosity, maxiter = 100, tol_opt = 1e-6)
-    @test sol_u.status == :Optimal
-    prob_s, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = false)
-    sol_s = SCPLib.solve!(SCPLib.SCvx(3, N; paper..., Δ0 = 0.1, trust_region_type = :state_dependent), prob_s, x_ref, u_ref;
-                          verbosity, maxiter = 150, tol_opt = 1e-6)
-    @test sol_s.status in (:Optimal, :Feasible)
-    @test_broken sol_s.status == :Optimal       # known: does not converge in 150 iterations
-    check_swingup(prob_s, sol_s)
-    @test abs(sol_s.info[:J0][end] - sol_u.info[:J0][end]) <= 0.05
+    # SCvx (the paper's algorithm), fixed time (σ = 5π)
+    prob, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = false)
+    sol_s = SCPLib.solve!(SCPLib.SCvx(3, N; paper...), prob, x_ref, u_ref; paper_stop..., maxiter = 30)
+    check_paper_stop(sol_s, 30)
+    check_swingup(prob, sol_s)
+    @test abs(sol_s.info[:J0][end] - 4.534) <= 0.05
 
-    # free time (σ tied across segments, bounded by the control trust region)
-    prob_f, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = true)
-    sol_f = SCPLib.solve!(SCPLib.SCvxStar(3, N; paper..., Δ0 = 1.0, trust_region_type = :state_dependent), prob_f, x_ref, u_ref;
-                          verbosity, maxiter = 150, tol_opt = 1e-6)
-    @test sol_f.status in (:Optimal, :Feasible)
-    @test_broken sol_f.status == :Optimal       # known: does not converge in 150 iterations
-    check_swingup(prob_f, sol_f)
-    @test 4.3 <= sol_f.info[:J0][end] <= 4.7
-    @test all(sol_f.u[3, :] .≈ sol_f.u[3, 1]) && sol_f.u[3, 1] > 0
-    return sol_u, sol_s, sol_f
+    # SCvx, free time (σ tied across segments, bounded by the control trust region)
+    prob, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = true)
+    sol_f = SCPLib.solve!(SCPLib.SCvx(3, N; paper...), prob, x_ref, u_ref; paper_stop..., maxiter = 30)
+    check_paper_stop(sol_f, 30)
+    check_swingup(prob, sol_f)
+    @test abs(sol_f.info[:J0][end] - 4.537) <= 0.05
+    @test all(sol_f.u[3, :] .≈ sol_f.u[3, 1]) && 15.5 <= sol_f.u[3, 1] <= 15.8
+
+    # SCvx*, free time: needs more iterations under the same rule (46 at the time of writing)
+    prob, x_ref, u_ref = sdtr_pendulum_problem(; N, free_time = true)
+    sol_x = SCPLib.solve!(SCPLib.SCvxStar(3, N; paper...), prob, x_ref, u_ref; paper_stop..., maxiter = 60)
+    check_paper_stop(sol_x, 60)
+    check_swingup(prob, sol_x)
+    @test 4.45 <= sol_x.info[:J0][end] <= 4.65
+    @test all(sol_x.u[3, :] .≈ sol_x.u[3, 1]) && sol_x.u[3, 1] > 0
+    return sol_s, sol_f, sol_x
 end
 
 

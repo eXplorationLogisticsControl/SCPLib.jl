@@ -82,6 +82,19 @@ algo = SCPLib.SCvxStar(nx, N; trust_region_type = :state_dependent,
 Without `use_trustregion_control`, the controls (including σ) are unbounded; `solve!` warns about
 this when `nu > 0`.
 
+The paper stops once an accepted step is small: at most `1e-3` in every state and `1e-2` in σ
+(Algorithm 1, Table 1). `solve!` does the same with `tol_step` (states) and `tol_step_u` (control
+rows), each a scalar or a vector with one entry per row (`Inf` skips a row):
+
+```julia
+sol = SCPLib.solve!(algo, prob, x_ref, u_ref; tol_step = 1e-3,
+                    tol_step_u = [i == σ_row ? 1e-2 : Inf for i in 1:nu])
+```
+
+The solve then returns `:Optimal` with `solution.info[:converged_by] == :step`. This test is
+weaker than SCPLib's default optimality test: a small trust region also gives small steps. See
+the bottleneck caveat below.
+
 ## Output
 
 - The iteration log shows `δ_s` in the trust-region column.
@@ -129,14 +142,15 @@ example, `tol_opt = tol_feas = 1e-6`, it is 19 iterations instead of 45.)
   are much smaller than the rest, the predicted decrease can become as small as the merit-function
   noise from integration tolerances. The ratio test then stays in its "keep" band and the solve
   advances in very small steps. On the pendulum swing-up of the paper (§4.1), together with the
-  tied σ above, this stops the state-dependent mode from converging in SCPLib: none of 16 runs
+  tied σ above, this stops the state-dependent mode from meeting SCPLib's default optimality
+  test: none of 16 runs
   (SCvx*/SCvx, fixed and free time, `Δ0` from 0.01 to 10) converges in 300 iterations, while the
   uniform mode converges in 14 of them (22–162 iterations); see
   `dev/benchmarks/pendulum_sdtr.jl`. Narrower `tr_shape_bounds`, e.g. `(0.1, 10)`, help in some of
-  these cases but not all. The paper uses a weaker stopping rule: it stops once the accepted step is
-  small (`max|Δx| < 1e-3`, `|Δσ| < 1e-2`). Under that rule SCvx in this mode stops after 25
-  iterations with J ≈ 4.55 (free time) and 4.53 (fixed time), close to the paper's 21 iterations and
-  J = 4.537 / 4.534; see `dev/benchmarks/pendulum_paper_criterion.jl`.
+  these cases but not all. With the paper's step-size stopping rule (`tol_step`, `tol_step_u`
+  above), SCvx in this mode stops after 25 iterations with J ≈ 4.55 (free time) and 4.53 (fixed
+  time). The paper reports 21 iterations and J = 4.537 / 4.534. SCvx* needs 46 iterations (free
+  time). See `dev/benchmarks/pendulum_paper_criterion.jl`.
 - **Constraints.** Only the dynamics drive `ν`. The nonlinearity of `g_noncvx` and `h_noncvx` is
   ignored.
 

@@ -18,11 +18,11 @@
   - Step 4: state-dependent mode in `solve!` (SCvx, SCvx*).
   - Step 5: solver-level tests and benchmark scripts (`dev/benchmarks/`).
   - Step 6: docs page and CR3BP example.
-  - (Steps 2–6 are local, not yet pushed.)
-- **All six steps are implemented and reviewed.** The pendulum benchmark does not converge under
-  SCPLib's optimality test, but it reproduces the paper under the paper's step-size stopping rule.
-  See "Paper recheck" and the revised open decisions under "Step 5 benchmark findings" below, and
-  "Handoff notes" at the end.
+  - Paper recheck; step 7: step-size stopping test (`tol_step`, `tol_step_u`), strict pendulum test.
+  - (Steps 2–7 are local, not yet pushed.)
+- **All steps are implemented.** The pendulum benchmark does not meet SCPLib's default optimality
+  test, but with the paper's step-size stopping rule (step 7) it reproduces the paper. See "Paper
+  recheck" under "Step 5 benchmark findings", "Step 7", and "Handoff notes" at the end.
 
 ---
 
@@ -365,7 +365,7 @@ i.e. on every relinearization.
   above). The paper's own SCvx baseline (Tables 2–3: free time converges for Δ = 2, 5 only, and
   costs 5.07–5.24) is worse than SCPLib's uniform mode. The benefit the paper claims for the pendulum
   is robustness: Fig. 7 reports 0 failures in 100 runs vs 10 % for SCvx.
-- **Open decisions (for the user), revised:**
+- **Open decisions (for the user), revised** (answered 2026-12-25, see "Step 7" below):
   1. Add a step-size stopping option to SCvx/SCvx* (e.g. `tol_step` on the accepted
      `max|Δx|` (+ a separate tolerance for selected control rows like σ), stopping with a status such as
      `:StepTolerance`), so the paper's setup can be reproduced? This is the change that makes the
@@ -377,6 +377,37 @@ i.e. on every relinearization.
      it unless σ freezing hurts a real problem.
   4. `tr_shape_bounds` default `(1e-3, 1e3)`: the paper has no clamp. Recommend keeping it, since it
      guards `ν = 0` / `Inf`.
+
+### Step 7: step-size stopping test (decisions of 2026-12-25)
+
+User decisions on the revised open questions: (1) add a step-size stopping option — yes;
+(2) make the pendulum test strict — yes; (3) tied-row aggregation — explanation requested, not
+decided; (4) keep `tr_shape_bounds = (1e-3, 1e3)`.
+
+As implemented:
+- `solve!(::SCvx)` and `solve!(::SCvxStar)` take `tol_step` (states) and `tol_step_u` (control
+  rows), each `nothing` (default; that block is not checked), a scalar (all rows), or a vector with
+  one entry per row (`Inf` skips a row). Validated on entry (`step_tolerance_vector`, `ArgumentError`
+  on a negative / `NaN` entry or a wrong length). The test is on when either is given.
+- It fires on an accepted **ratio** step (not a restoration step) with `χ ≤ tol_feas` and
+  `max_k |x[i,k] − x_ref[i,k]| ≤ tol_step[i]` for every state and the same for the control rows
+  (`step_within_tolerance`; `NaN` slots are skipped), compared against the reference the step
+  replaces. It returns `:Optimal` with `info[:converged_by] = :step`. The existing tests take
+  precedence (`:ratio`, `:null`, `:tol_J0`, `:small_step`, then `:step`). This follows the
+  `small_step_convergence` precedent: an opt-in test that is not a stationarity certificate.
+  The log prints the tolerances only when the test is on, so the default log is unchanged.
+- Not added to `ProxLinear` / `FixedTRWSCP` (state-dependent scope is SCvx/SCvx* only).
+- Pendulum test made strict (`test_sdtr_pendulum_benchmark`): paper settings and rule
+  (`tol_step = [1e-3, 1e-3, Inf]`, `tol_step_u = [Inf, Inf, 1e-2]`, the integral state c unchecked).
+  SCvx fixed time 25 iterations, J = 4.531 (|J − 4.534| ≤ 0.05); SCvx free time 25, J = 4.548,
+  σ = 15.652 (|J − 4.537| ≤ 0.05); SCvx* free time 46, J = 4.589 (band 4.45–4.65), all
+  `:Optimal` by `:step`, within `maxiter` 30 / 30 / 60. `@test_broken` removed. The uniform-mode
+  comparison run was dropped.
+- Generic tests in `test/test_scp_globalization.jl` (`test_step_tolerance`): helpers, scalar /
+  vector / x-only / u-only / both, both blocks must pass, restoration step not tested, regular
+  tests keep precedence, validation.
+- Docs: `converged_by` table and warning in `docs/src/algorithms/scvxstar.md`, the SCvx page, the
+  state-dependent page (settings and caveat).
 
 ### Adversarial review of steps 4–5 code (2026-12-25): disposition
 
@@ -494,16 +525,11 @@ Uniform-mode iterate histories are still bit-identical to before step 3 after th
   pushed; the user pushes. `docs/build` is tracked but was not rebuilt or committed. The paper PDF is
   in `dev/ref/` (untracked, 6 MB).
 - **Next steps, in order:**
-  1. Get the user's answers to the revised open decisions in "Paper recheck" above. Decision 1
-     (step-size stopping) is the main one.
-  2. If (1) is approved: implement it in `scvx.jl` / `scvxstar.jl`, off by default, so uniform-mode
-     iterates stay bit-identical (re-run the regression harness below). Then make the pendulum test
-     strict (decision 2), and update the "Bottleneck nodes" caveat in
-     `docs/src/advanced/state_dependent_trust_region.md` and the docstrings.
-  3. Follow the same workflow per change: commit, adversarial review, fix, record the disposition.
-  4. Before merge: run the full suite, rebuild the docs (`julia --project=docs docs/make.jl`), and
+  1. Step 7 (step-size stopping, strict pendulum test) is done; see "Step 7" above for its review
+     disposition. Decision 3 (tied-row aggregation) was explained to the user and is still open.
+  2. Before merge: run the full suite, rebuild the docs (`julia --project=docs docs/make.jl`), and
      decide with the user whether to commit `docs/build`. Then open the PR to `main` (the user pushes).
-  5. Later items (out of scope for v1) are listed under "Later" above.
+  3. Later items (out of scope for v1) are listed under "Later" above.
 - **Workflow the user asked for:** for each step, implement it, commit it, then run an
   adversarial review (a fresh agent given the code and spec, not your conclusions). Fix the
   findings, commit, and record the disposition in this file. Don't push; the user pushes.
@@ -511,7 +537,7 @@ Uniform-mode iterate histories are still bit-identical to before step 3 after th
   5–6 min in total. A single file:
   `julia --project=.. -e 'using Test; include("../src/SCPLib.jl"); verbosity=0; get_plot=false; include("test_scp_state_dependent.jl")'`.
   Filter out the `Replacing docs` warnings. The first load compiles for about 1–2 min.
-  Expected: everything passes, except the 2 `@test_broken` pendulum convergence checks.
+  Expected: everything passes (no `@test_broken` left since step 7).
 - **Benchmarks** (not CI; run from the repo root with `julia --project=. dev/benchmarks/<file>`):
   `pendulum_sdtr.jl` (Δ0 sweep, ≈ 4 min), `pendulum_paper_criterion.jl` (paper stopping rule,
   ≈ 2 min), `cr3bp_sdtr.jl` (wall-time gate).

@@ -181,6 +181,7 @@ updates at the reference, without moving it. After `max_null_steps` consecutive 
 | `:null` | null step at a reference with $\chi \leq$ `tol_feas` |
 | `:tol_J0` | objective $\phi \leq$ `tol_J0` with $\chi \leq$ `tol_feas` |
 | `:small_step` | only with `small_step_convergence = true`: accepted ratio step bounded by the trust-region, with $\lvert\Delta J\rvert \leq$ `tol_opt`, $\Delta L \leq$ `tol_opt` and $\chi \leq$ `tol_feas` |
+| `:step` | only with `tol_step` and/or `tol_step_u`: accepted ratio step with $\chi \leq$ `tol_feas` whose change from the reference is at most `tol_step[i]` in every state row $i$ and `tol_step_u[i]` in every control row $i$ (max over nodes; a scalar applies to all rows, `Inf` skips a row) |
 
 The returned solution is always the current iterate: the candidate of an accepted step,
 otherwise the reference. A rejected candidate is never returned.
@@ -191,6 +192,11 @@ otherwise the reference. A rejected candidate is never returned.
     limiting at every iteration and neither `:ratio` nor `:null` can fire. An example is a
     frozen radius on a time-dilation control, as in the
     [hypersensitive example](../examples/example_hypersensitive.md).
+
+!!! warning "Step-size test"
+    `:step` is not a stationarity certificate either: a small trust region also gives a small step.
+    It reproduces the stopping rule of Bernardini, Baresi & Armellin (2024); see
+    [State-dependent trust region](../advanced/state_dependent_trust_region.md).
 
 ## Reading the iteration log
 
