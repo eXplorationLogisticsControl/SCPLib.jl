@@ -469,6 +469,51 @@ function test_step_tolerance()
 end
 
 
+"""
+`solution.info[:ρ]`, `[:ΔL]`, `[:step_kind]` hold the candidate's ratio-test data at every iteration,
+accepted or not (unlike `[:ΔJ]`, which is 0 for a rejected step)
+"""
+function test_ratio_test_info()
+    makers = (   # Δ0 = 2 so that the subproblem of the restoration case below is feasible
+        () -> SCPLib.SCvx(1, 2; w = 1e3, Δ0 = 2.0, Δ_bounds = (1e-4, 10.0)),
+        () -> SCPLib.SCvxStar(1, 2; w0 = 1e2, l1_penalty = true, Δ0 = 2.0, Δ_bounds = (1e-4, 10.0)),
+    )
+    for make_algo in makers
+        # every step rejected (wrong-sign model): ρ < ρ₁ = 0 is stored although ΔJ is 0
+        prob, x_ref, u_ref = _glob_lin_problem(set_dynamics_cache! = _glob_wrong_sign_cache!)
+        algo = make_algo()
+        sol = SCPLib.solve!(algo, prob, x_ref, u_ref; verbosity = verbosity, maxiter = 3)
+        @test length(sol.info[:ρ]) == length(sol.info[:ΔL]) == length(sol.info[:step_kind]) == sol.n_iter == 3
+        @test all(sol.info[:step_kind] .== :ratio)
+        @test all(sol.info[:ΔL] .> 0)
+        @test all(sol.info[:ρ] .< algo.rhos[1])
+        @test all(sol.info[:ΔJ] .== 0.0)
+
+        # restoration step from a convex-infeasible guess, then ratio steps: for an accepted ratio
+        # step, ρ is the stored ΔJ over the stored ΔL
+        prob, x_ref, u_ref = _glob_problem(_glob_cub!, (x, u) -> u[1, 1]^2; x2_eq = 1.0)
+        algo = make_algo()
+        sol = SCPLib.solve!(algo, prob, x_ref, u_ref; verbosity = verbosity, maxiter = 20)
+        n = sol.n_iter
+        @test sol.status == :Optimal
+        @test n >= 2
+        @test length(sol.info[:ρ]) == length(sol.info[:ΔL]) == length(sol.info[:step_kind]) == n
+        @test sol.info[:step_kind][1] == :restoration
+        accepted_ratio = findall((sol.info[:step_kind] .== :ratio) .& sol.info[:accept])
+        @test !isempty(accepted_ratio)
+        for i in accepted_ratio
+            @test sol.info[:ρ][i] ≈ sol.info[:ΔJ][i] / sol.info[:ΔL][i]
+        end
+
+        # nothing is stored without `store_iterates`
+        prob, x_ref, u_ref = _glob_lin_problem()
+        sol = SCPLib.solve!(make_algo(), prob, x_ref, u_ref; verbosity = verbosity, maxiter = 3,
+                            store_iterates = false)
+        @test isempty(sol.info[:ρ]) && isempty(sol.info[:ΔL]) && isempty(sol.info[:step_kind])
+    end
+end
+
+
 @testset "SCP globalization" begin
     @testset "classify_step" begin test_classify_step() end
     @testset "restoration step (M2)" begin test_restoration_step() end
@@ -482,4 +527,5 @@ end
     @testset "trust-region dual test" begin test_trust_region_dual_bound() end
     @testset "small-step convergence (opt-in)" begin test_small_step_convergence() end
     @testset "step-size stopping test (opt-in)" begin test_step_tolerance() end
+    @testset "ratio-test data in solution.info" begin test_ratio_test_info() end
 end

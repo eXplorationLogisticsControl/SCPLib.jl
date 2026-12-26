@@ -180,6 +180,9 @@ mutable struct SCvxSolution <: SCPSolution
             :χ => Float64[],
             :Δ => Matrix{Float64}[],
             :accept => Bool[],
+            :ρ => Float64[],
+            :ΔL => Float64[],
+            :step_kind => Symbol[],
             :cpu_times => Dict(
                 :time_subproblem => Float64[],
                 :time_update_reference => Float64[],
@@ -207,6 +210,9 @@ Solve non-convex OCP with SCvx algorithm
 
 # Keyword arguments
 - `callback::Union{Nothing,Function}`: called each iteration as `callback(algo, solution, iteration, J0, χ)`
+- `store_iterates::Bool`: whether to store iterates; per iteration, `solution.info` then holds the
+  recorded iterate (`:J0`, `:ΔJ`, `:χ`, `:Δ`, `:accept`) and the candidate's ratio-test data
+  (`:ρ`, `:ΔL`, `:step_kind`; `:ρ` is a ratio-test value only for `:ratio` steps, `NaN` if `ΔL = 0`)
 - `tol_ΔL::Float64`: relative tolerance on the predicted reduction; `|ΔL| ≤ ε` with
   `ε = min(tol_ΔL * max(1,|J_ref|), tol_opt)` is treated as zero (no model decrease); a
   negative `tol_opt` leaves `ε` uncapped and disables the stationarity-based exits
@@ -472,6 +478,10 @@ function solve!(
                 push!(solution.info[:δ_s], algo.tr.δ_s)
             end
             push!(solution.info[:accept], accept)
+            # raw ratio-test data of the candidate, accepted or not (ΔJ above is 0 for a rejected step)
+            push!(solution.info[:ρ], rho_i)
+            push!(solution.info[:ΔL], ΔL)
+            push!(solution.info[:step_kind], step_kind)
             solution.n_iter += 1
         end
 

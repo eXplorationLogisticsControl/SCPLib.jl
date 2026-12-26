@@ -208,7 +208,11 @@ Iter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |    r_
 `J0` is the objective $\phi$ of the candidate, `r_i` is the first trust-region radius
 $\Delta_{1,1}$, and `acpt.` is the step kind from the [step classification](@ref scp-step-classification).
 `solution.info` stores the history of the recorded iterate in `:J0`, `:ΔJ`, `:χ`, `:w`, `:Δ` and
-`:accept`, together with CPU times in `:cpu_times`.
+`:accept`, together with CPU times in `:cpu_times`. It also stores the ratio-test data of every
+candidate, accepted or not, in `:ρ`, `:ΔL` and `:step_kind` (the step kind after classification,
+e.g. `:ratio`, `:restoration`, `:stationary`, `:reject`). `:ΔJ` is `0` for a rejected step, while
+`:ρ` holds the candidate's `ΔJ/ΔL`; it is a ratio-test value only for `:ratio` steps, and is `NaN`
+when `ΔL = 0`. All of these have one entry per iteration (with `store_iterates = true`).
 
 ## Practical guidance
 
