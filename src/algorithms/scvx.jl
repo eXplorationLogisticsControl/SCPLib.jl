@@ -287,6 +287,7 @@ function solve!(
     tol_step::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
     tol_step_u::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
 )
+    @assert prob.shooting_method == :multiple "SCvx supports only shooting_method = :multiple (got :$(prob.shooting_method))"
     # per-row step tolerances (`nothing`: not checked); validated before anything is changed
     tol_step_x_rows = step_tolerance_vector(tol_step, prob.nx, "tol_step")
     tol_step_u_rows = step_tolerance_vector(tol_step_u, prob.nu, "tol_step_u")
@@ -414,7 +415,7 @@ function solve!(
         _ζ = prob.nh > 0 ? value.(prob.model[:ζ]) : nothing
 
         # evaluate nonlinear constraints
-        _, g_dynamics = get_trajectory(prob, _x, _u)
+        g_dynamics = get_dynamics_defects(prob, _x, _u)
         g_noncvx = prob.ng > 0 ? prob.g_noncvx(prob.lincache, _x, _u) : nothing
         h_noncvx = prob.nh > 0 ? max.(prob.h_noncvx(prob.lincache, _x, _u), 0) : nothing
 

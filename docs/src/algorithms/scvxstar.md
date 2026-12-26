@@ -141,7 +141,7 @@ the geometric test is used) when the solver returns no duals, or when `tol_tr_du
 conservative when $\Delta_\mathrm{max}$ is large, since small residual multipliers of an
 interior-point solver are multiplied by a large gap.
 
-## Multiplier and penalty updates
+## [Multiplier and penalty updates](@id scp-multiplier-updates)
 
 On an accepted step with $|\Delta J| < \delta$, SCvx* updates the multipliers at the new reference
 and increases the penalty weight:

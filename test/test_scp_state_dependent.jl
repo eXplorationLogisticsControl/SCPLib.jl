@@ -194,8 +194,9 @@ function test_sdtr_solve_validation_and_flag()
     prob_fb.compute_nonlinearity_index = true
     @test_throws ArgumentError SCPLib.solve!(sd(), prob_fb, x_fb, u_fb; verbosity = 0)
     @test !prob_fb.compute_nonlinearity_index
-    @test_throws ArgumentError SCPLib.solve!(SCPLib.SCvx(3, N; trust_region_type = :state_dependent),
-                                             prob_fb, x_fb, u_fb; verbosity = 0)
+    # SCvx rejects forward-backward problems in any mode (its own shooting-method assert, from main)
+    @test_throws AssertionError SCPLib.solve!(SCPLib.SCvx(3, N; trust_region_type = :state_dependent),
+                                              prob_fb, x_fb, u_fb; verbosity = 0)
 
     # other problem types have no flag: setting it is an error, clearing it a no-op
     prob_imp = sdtr_impulsive_problem()
