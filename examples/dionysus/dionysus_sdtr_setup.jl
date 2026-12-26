@@ -1,18 +1,16 @@
-"""
-Setup of the Earth–Dionysus fuel-optimal transfer of Bernardini, Baresi & Armellin (2024), §4.2,
-shared by `ex_scvx_dionysus_state_dependent_tr.jl` and `dev/benchmarks/dionysus_sdtr.jl`.
-
-Fixed time of flight, as in the paper's Table 4 and Eqs. (16)/(35):
-- state `x = [p, f, g, h, k, L, m]` (modified equinoctial elements + mass), control
-  `u = [u_r, u_t, u_n, Γ]` (RTN throttle with `‖u[1:3]‖ ≤ Γ ≤ 1`), `ṁ = −c2 Γ`;
-- boundary conditions from Table 4 in MEE, with 5 extra revolutions on the final L; the terminal
-  condition is linear in MEE, so there is no non-convex rendezvous constraint;
-- initial guess from the paper's Algorithm 2 (coasting arcs on orbits spaced between the two);
-- SCvx with the paper's settings (Table 1) and its step-size stopping rule.
-
-Needs `SCPLib`, `Clarabel`, `JuMP`, `LinearAlgebra`, `OrdinaryDiffEq` and AstrodynamicsCore's
-`Planet, eph, kep2rv, ma2ta, mee2rv, rv2mee` loaded by the including script.
-"""
+# Setup of the Earth–Dionysus fuel-optimal transfer of Bernardini, Baresi & Armellin (2024), §4.2,
+# shared by `ex_scvx_dionysus_state_dependent_tr.jl` and `dev/benchmarks/dionysus_sdtr.jl`.
+#
+# Fixed time of flight, as in the paper's Table 4 and Eqs. (16)/(35):
+# - state `x = [p, f, g, h, k, L, m]` (modified equinoctial elements + mass), control
+#   `u = [u_r, u_t, u_n, Γ]` (RTN throttle with `‖u[1:3]‖ ≤ Γ ≤ 1`), `ṁ = −c2 Γ`;
+# - boundary conditions from Table 4 in MEE, with 5 extra revolutions on the final L; the terminal
+#   condition is linear in MEE, so there is no non-convex rendezvous constraint;
+# - initial guess from the paper's Algorithm 2 (coasting arcs on orbits spaced between the two);
+# - SCvx with the paper's settings (Table 1) and its step-size stopping rule.
+#
+# Needs `SCPLib`, `Clarabel`, `JuMP`, `LinearAlgebra`, `OrdinaryDiffEq` and AstrodynamicsCore's
+# `Planet, eph, kep2rv, ma2ta, mee2rv, rv2mee` loaded by the including script.
 
 # -------------------- constants (Table 4) -------------------- #
 const MU_SUN = 132712440018.0     # km^3/s^2
@@ -174,7 +172,9 @@ end
 
 Solve from a fresh copy of the guess. `step_rule = true` stops on the paper's rule
 (`max|Δx| ≤ 1e-3` on every state over an accepted step); `false` uses SCPLib's optimality test only.
-A `DomainError` (e.g. p ≤ 0 in a candidate) is caught and reported as status `:DomainError`.
+A `DomainError` (e.g. p ≤ 0 in a candidate; under `EnsembleThreads` it arrives wrapped in a
+`CompositeException`/`TaskFailedException`) is caught and reported as status `:DomainError`; a solve
+that stops before its first iterate (`:CPFailed` at iteration 1) gives the same NaN row.
 """
 function run_case(cfg, N::Int; step_rule::Bool = true, maxiter::Int = 30, Δ0 = cfg.Δ0,
                   verbosity::Int = 0, guess = initial_guess(N))
@@ -185,28 +185,47 @@ function run_case(cfg, N::Int; step_rule::Bool = true, maxiter::Int = 30, Δ0 = 
         SCPLib.solve!(algo, prob, copy(x_ref), copy(u_ref); maxiter = maxiter, tol_feas = 1e-6,
                       tol_step = step_rule ? 1e-3 : nothing, verbosity = verbosity)
     catch err
-        err isa DomainError || rethrow()
+        is_domain_error(err) || rethrow()
         nothing
     end
-    isnothing(sol) && return (; cfg.name, N, Δ0, status = :DomainError, converged_by = missing,
-                              n_iter = missing, mf_kg = NaN, max_defect = NaN, dr_km = NaN, dv_ms = NaN,
-                              time = NaN, sol, prob, algo)
+    if isnothing(sol) || sol.n_iter == 0
+        return (; cfg.name, N, Δ0, status = isnothing(sol) ? :DomainError : sol.status,
+                converged_by = missing, n_iter = missing, mf_kg = NaN, max_defect = NaN, mee_err = NaN,
+                dr_km = NaN, dv_ms = NaN, excess_Γ = NaN, time = NaN, sol = nothing, prob, algo)
+    end
     sols, g_dyn = SCPLib.get_trajectory(prob, sol.x, sol.u)
     rv_end = mee2rv(Array(sols[end])[1:6, end], params.μ)          # propagated end of the last segment
     return (; cfg.name, N, Δ0, sol.status, converged_by = get(sol.info, :converged_by, missing),
             sol.n_iter, mf_kg = sol.x[7, end] * MASS, max_defect = maximum(abs, g_dyn),
+            mee_err = maximum(abs, sol.x[1:6, end] - meef),
             dr_km = norm(rv_end[1:3] - rf) * LU, dv_ms = norm(rv_end[4:6] - vf) * VU * 1e3,
+            excess_Γ = max_excess_throttle(sol.u),
             time = sol.info[:cpu_times][:time_total], sol, prob, algo)
 end
 
-"""Print one row per result of `run_case`"""
+"""Whether `err` is a `DomainError`, possibly wrapped by a threaded ensemble solve"""
+is_domain_error(err) = err isa DomainError ||
+    (err isa TaskFailedException && is_domain_error(err.task.exception)) ||
+    (err isa CompositeException && any(is_domain_error, err.exceptions))
+
+"""
+`max_k (Γ_k − ‖u[1:3, k]‖)`: how far the norm slack Γ (which drives the mass flow) exceeds the
+thrust. The relaxation `‖u‖ ≤ Γ` is lossless at an optimum, so a large value marks mass burned
+without thrust, i.e. an iterate that is not a meaningful transfer.
+"""
+max_excess_throttle(u) = maximum(u[4, k] - norm(u[1:3, k]) for k in axes(u, 2))
+
+"""
+Print one row per result of `run_case`: final mass, max dynamics defect, terminal error (MEE node
+`N`, and the propagated end of the last segment vs Table 4's rf/vf), `max(Γ − ‖u‖)`, run time
+"""
 function print_results(results)
-    @printf("%-14s %4s %5s  %-15s %-9s %4s  %9s  %9s  %9s  %8s  %7s\n", "run", "N", "Δ0", "status",
-            "conv. by", "it", "m_f (kg)", "max|def|", "Δr (km)", "Δv (m/s)", "time (s)")
+    @printf("%-14s %4s %5s  %-15s %-8s %3s  %8s  %8s  %8s  %8s  %8s  %8s  %6s\n", "run", "N", "Δ0", "status",
+            "conv. by", "it", "m_f (kg)", "max|def|", "MEE err", "Δr (km)", "Δv (m/s)", "Γ−‖u‖", "time")
     for r in results
-        @printf("%-14s %4d %5.2f  %-15s %-9s %4s  %9.2f  %9.2e  %9.2e  %8.2e  %7.1f\n", r.name, r.N, r.Δ0,
-                r.status, coalesce(r.converged_by, "-"), coalesce(r.n_iter, "-"), r.mf_kg, r.max_defect,
-                r.dr_km, r.dv_ms, r.time)
+        @printf("%-14s %4d %5.2f  %-15s %-8s %3s  %8.2f  %8.1e  %8.1e  %8.1e  %8.1e  %8.1e  %6.1f\n", r.name,
+                r.N, r.Δ0, r.status, coalesce(r.converged_by, "-"), coalesce(r.n_iter, "-"), r.mf_kg,
+                r.max_defect, r.mee_err, r.dr_km, r.dv_ms, r.excess_Γ, r.time)
     end
 end
 

@@ -785,3 +785,94 @@ byte-identical to `HEAD^` (iterates, info, 560 log lines); 9 of 10 mutants kille
 | "`:ΔJ` is 0 for a rejected step" imprecise | Fixed: "0 when the reference is kept" (docs and code comments) |
 | "one entry per iteration" ambiguous (`:cpu_times` differs) | Fixed: "`solution.n_iter` entries, only with `store_iterates`" |
 | FixedTRW / ProxLinear consistency, invariance test could compare ρ | Not done (outside the spec) |
+
+### Adversarial review of step 3 (runs and plots, `44f091b`) (2026-12-25): disposition
+
+Verified: configurations (paper `rhos`/`alphas`/`w` for all, `Δ0_u = Δ0` for U-xu only, `tol_step`
+on all 7 states), no state leaking between runs (fresh problem/algorithm, copies of the guess, the
+guess unchanged after all runs), the reported quantities and units, `info[:Δ][end]` = the last
+subproblem's radii, the Fig. 12 series, the sweep grid; SD-x reproduces deterministically.
+
+| Finding | Disposition |
+|---|---|
+| **Bug:** the `DomainError` catch never fires under `EnsembleThreads` (wrapped in `CompositeException` → `TaskFailedException`) | Fixed: `is_domain_error` unwraps; checked on a p < 0 node with threads |
+| **Bug:** SD-xu's 1415.58 kg is not a transfer: Γ − ‖u‖ reaches 0.80, ≈ 1270 kg burned without thrust. Γ enters only the (linear) mass flow, so its shape sits at the 1e3 clip (Γ effectively unbounded) while u_r, u_t, u_n move ≈ 0.003–0.01 per iteration; with w = 1e3 the subproblem lowers the mass to raise the c1/m acceleration and cut the defect penalty. The plan's "slow thrust direction" explanation was incomplete | Fixed: `max(Γ − ‖u‖)` column in both tables; explained in the results; thrust arcs colored by `‖u[1:3]‖`, not Γ |
+| Sweep success counted only `converged_by = :step` | Fixed: any `:Optimal` within 30 iterations, with the breakdown printed (all 18 are `:step`) |
+| `print_pairs` lacked step-rule time / defect; example table lacked the MEE terminal error | Fixed (added). "TR active" for the rerun is shown through `converged_by` (`ratio` = accepted step not bounded by the TR, `null` = stationary reference) |
+| A step-rule stop is printed as `Optimal` without caveat | Fixed: note above the example table |
+| `:CPFailed` at iteration 1 gives a garbage row (zeros) | Fixed: NaN row when `n_iter == 0` |
+| ρ clipped to ±1.5 and mass axis cut at 2000 kg without saying so | Fixed: panel titles say so |
+| Plot discrepancies to mention (Fig. 13 absolute radii ≈ 4×, h/k clip, m radius > 1, no σ panel; Fig. 12 log scale, δ_s vs uniform Δ not like-for-like; SD 2–3× slower) | Recorded in the results below |
+| Nits: stale run instruction (startup.jl activates `.` over `--project`; run from `examples/`), `cfg = cfg0`, no mean ± std, file docstring attached to `MU_SUN`, non-const globals in `plot_orbits!`, no guard if SD-x fails | Fixed |
+| Nit: `info[:Δ]` entries alias `algo.tr.Δ` in uniform mode (harmless: Δ is always rebound) | Pre-existing library behavior; left |
+
+### Results (2026-12-25)
+
+24 threads, Clarabel, Vern7 (ODE tolerances 1e-12); times are `cpu_times[:time_total]` after a
+warm-up. Example: `examples/dionysus/ex_scvx_dionysus_state_dependent_tr.jl` (N = 200, step rule).
+Benchmark: `dev/benchmarks/dionysus_sdtr.jl`. Paper (DACX): 2719.34 kg in 21 iterations; indirect
+2720.07 kg; GPOPS-II 2710.81 kg.
+
+**N = 200, paper settings, step rule (maxiter 30), and the rerun without it (maxiter 200):**
+
+| Run | Step rule: it, m_f (kg), time | Without step rule: status, by, it, m_f (kg) |
+|---|---|---|
+| **SD-x** (paper's formulation) | 15, **2719.39**, 5.6 s | Optimal, ratio, 20, 2719.39 |
+| SD-xu | MaxIterReached 30, 1415.58 (χ 0.045, Γ−‖u‖ 0.80) | Optimal, null, 100, 2170.88 |
+| U-x, Δ0 = 0.1 | 20, 2717.50, 2.6 s | Optimal, null, 28, 2717.54 |
+| **U-x, Δ0 = 1** | 18, **2719.39**, 2.1 s | Optimal, ratio, 26, 2719.39 |
+| U-xu, Δ0 = 0.1 | 25, 2593.06 | Optimal, null, 36, 2594.07 |
+| U-xu, Δ0 = 1 | 25, 2645.60 | Optimal, null, 35, 2646.47 |
+
+**N = 100:** SD-x 22 it, 2712.90 kg (stationary at 2712.93); U-x 20 / 23 it, 2713.47 / 2715.09 kg;
+U-xu 2510 / 2573 kg (Δ0 = 0.1 stalls `:Feasible` at 2537.8 kg after 200 iterations); SD-xu 2116.6 kg
+not converged (Γ−‖u‖ 0.57).
+
+**Sweep (Fig. 14 style; no control TR; N ∈ {50, 100, 200} × Δ0 ∈ {0.1, 0.5, 1}):**
+
+| Mode | Success (`:Optimal` ≤ 30 it) | Iterations | m_f (kg) | Worst cases |
+|---|---|---|---|---|
+| State-dependent | 9 / 9 (all by the step rule) | 18.7 ± 3.0 | 2686.0 ± 39.3 | δ_s0 = 0.1: N = 100 → 2655.3, N = 200 → 2601.0 kg; both reruns stall `:Feasible` with δ_s at its lower bound 1e-6 |
+| Uniform | 9 / 9 (all by the step rule) | 21.4 ± 3.4 | 2708.7 ± 12.4 | N = 50, Δ0 = 0.1: 2686.3 kg |
+
+**Findings:**
+1. **The paper's headline reproduces.** SD-x at N = 200: 2719.39 kg (paper 2719.34) in 15
+   iterations (paper 21), stationary by SCPLib's own test at iteration 20 with the same mass; defect
+   2e-8, terminal MEE error 1e-13. The control profile (Fig. 11b) matches: five thrust arcs ending at
+   ≈ 300, 750, 1270, 1890, 2760 d and a final arc with negative u_t and large u_n. δ_s halves from 1
+   as in Fig. 12.
+2. **The uniform trust region does as well at the paper's settings.** U-x with Δ0 = 1 reaches the
+   same 2719.39 kg in 18 iterations. The state-dependent mode saves a few iterations at N = 200
+   (15 vs 18; not at N = 100: 22 vs 20–23) and costs 2–3× the wall time (5.6 s vs 2.1 s; the extra
+   STT pass per relinearization).
+3. **The paper's robustness claim (Fig. 14: uniform 90 %, DACX 100 % success) is not reproduced.**
+   Both modes succeed in 9 / 9. The state-dependent mode is the less robust one in cost here: with
+   δ_s0 = 0.1 it ends at worse local optima (2655 / 2601 kg at N = 100 / 200, stalling at
+   δ_s = 1e-6 when run on), while uniform stays within 2686–2719 kg. δ_s0 and Δ0 are not in the same
+   units (radius = δ_s/ν, with ν ≈ 0.5–2.5 for p, f, g, L at the guess), so the grids are only
+   roughly comparable. A 3 × 3 grid cannot show 90 % (8 / 9 = 89 %).
+4. **Mesh.** m_f grows with N: ≈ 2696 (N = 50), 2713–2715 (100), 2719.4 kg (200). The paper's value
+   is consistent with N ≈ 200; N is not given for its headline run.
+5. **A control trust region hurts.** U-xu stops at worse optima (2510–2646 kg). SD-xu breaks down: Γ
+   enters only the linear mass flow, so its state-dependent shape sits at the clip and Γ is
+   effectively unbounded, while the thrust direction rows get radii ≈ 0.003–0.01. The subproblem
+   then burns mass without thrust (Γ > ‖u‖, ≈ 1270 kg at N = 200) to raise c1/m and reduce the
+   defect penalty, so the iterates are not transfers. The paper bounds no control, so SD-x is the
+   faithful configuration; a state-dependent control TR is not advisable when a control enters
+   linearly (Γ here). (`tr_u_rows = [1, 2, 3]` was not tried.)
+6. **Fig. 13: the shape reproduces, the scale differs by ≈ 4.** Radii are small at pericenter nodes
+   and large at apocenter for p, f, g, L, and h, k differ from L, as the paper says. The absolute
+   radii are ≈ 4× the paper's (p 0.037–0.225 vs 0.01–0.055; f 0.046–0.26 vs 0.015–0.065; L
+   0.067–0.20 vs 0.02–0.05), with the same max/min spread (p 6.1 vs 5.5; L 3.1 vs 2.5). The factor
+   is the final δ_s: SCPLib stops at δ_s = 0.0625 after 15 iterations, while the paper's Fig. 12 keeps
+   halving to ≈ 0.016 over 21 iterations. A σ column in the map (the paper's DA map always has δσ;
+   Fig. 13 has a σ panel) changes the radii by < 1 % (`dev/benchmarks/dionysus_sdtr_sigma_column.jl`).
+   Other differences: h, k radii are clipped at `r_max · δ_s` = 62.5 by `tr_shape_bounds` (paper:
+   up to 140 / 35, no clamp); the m radius reaches 2.5 (the paper caps the mass TR at 1; here the
+   model bound `m ≤ 1` gives the same feasible set); no σ panel (fixed time); node N copies node
+   N−1's shape; Fig. 12 is drawn on a log scale.
+7. **`msfwd_dionysus.jl` solves a different problem.** Its ephemeris target is 0.0651 AU and
+   457.2 m/s from Table 4's rf/vf (the orbit's closest point to rf is ≈ 8 d later, still 0.0028 AU
+   off), besides the other differences listed in the plan; its 1986 kg is not comparable.
+8. Not reproduced / not checked: the paper's 21 iterations (ours 15; its ρ history alternates more,
+   Fig. 12); the CPU time (48 s, MATLAB/DA, not comparable); the paper's exact N and dry mass.

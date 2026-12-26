@@ -45,7 +45,7 @@ println("arc durations (d)       : ", join([@sprintf("%.1f", d * TU / 86400) for
 
 plots_dir = joinpath(@__DIR__, "plots")
 mkpath(plots_dir)
-orbit0, orbitf = orbit_positions(mee0), orbit_positions(meef)
+const orbit0, orbitf = orbit_positions(mee0), orbit_positions(meef)
 const COLOR_ORBIT0, COLOR_ORBITF = :blue, :green      # as in the paper's figures
 
 """Initial and final orbits and the boundary points on a 3D axis"""
@@ -80,6 +80,8 @@ results = [run_case(cfg, N; guess = guess) for cfg in CONFIGS]
 
 println("\nN = $N, paper settings, step-size stopping rule (max|Δx| ≤ 1e-3), maxiter = 30")
 println("(paper, DACX: 2719.34 kg in 21 iterations; indirect 2720.07 kg; GPOPS-II 2710.81 kg)")
+println("A stop by the step rule (`Optimal`, `step`) is not a stationarity certificate: see the reruns")
+println("without it in dev/benchmarks/dionysus_sdtr.jl. A large Γ−‖u‖ means mass burned without thrust.")
 print_results(results)
 result_by_name = Dict(r.name => r for r in results)
 
@@ -93,7 +95,7 @@ function plot_solution(r)
     sols, _ = SCPLib.get_trajectory(r.prob, r.sol.x, r.sol.u)
     for (k, sol) in enumerate(sols)
         rv = positions(Array(sol))
-        lines!(ax3d, rv[1, :], rv[2, :], rv[3, :], color = r.sol.u[4, k] > 1e-2 ? :red : :black,
+        lines!(ax3d, rv[1, :], rv[2, :], rv[3, :], color = norm(r.sol.u[1:3, k]) > 1e-2 ? :red : :black,
                linewidth = 1.0)
     end
     plot_orbits!(ax3d)
@@ -106,15 +108,17 @@ function plot_solution(r)
     axislegend(ax_u; position = :rb)
     return fig
 end
-save(joinpath(plots_dir, "dionysus_sdtr_solution.png"), plot_solution(result_by_name["SD-x"]); px_per_unit = 2)
+r_sdx = result_by_name["SD-x"]
+isnothing(r_sdx.sol) || save(joinpath(plots_dir, "dionysus_sdtr_solution.png"), plot_solution(r_sdx); px_per_unit = 2)
 
 
 # -------------------- δ_s, ρ and history (Fig. 12) -------------------- #
 fig_hist = Figure(size = (1100, 750))
 ax_δ = Axis(fig_hist[1, 1]; xlabel = "Iteration", ylabel = "δ_s (SD) / Δ (uniform)", yscale = log10,
             title = "Trust-region scaling")
-ax_ρ = Axis(fig_hist[1, 2]; xlabel = "Iteration", ylabel = "ρ (ratio steps)", title = "Ratio ρ")
-ax_m = Axis(fig_hist[2, 1]; xlabel = "Iteration", ylabel = "m_f of the iterate, kg", title = "Final mass")
+ax_ρ = Axis(fig_hist[1, 2]; xlabel = "Iteration", ylabel = "ρ (ratio steps)", title = "Ratio ρ (clipped to ±1.5)")
+ax_m = Axis(fig_hist[2, 1]; xlabel = "Iteration", ylabel = "m_f of the iterate, kg",
+            title = "Final mass (axis cut at 2000 kg)")
 ax_χ = Axis(fig_hist[2, 2]; xlabel = "Iteration", ylabel = "χ of the iterate", yscale = log10,
             title = "Constraint violation")
 for (ir, r) in enumerate(results)
@@ -155,5 +159,5 @@ function plot_radii(r)
     Label(fig[0, :], "$(r.name), N = $(r.N): radii δ_s·shape of the last subproblem", fontsize = 16)
     return fig
 end
-save(joinpath(plots_dir, "dionysus_sdtr_radii.png"), plot_radii(result_by_name["SD-x"]); px_per_unit = 2)
+isnothing(r_sdx.sol) || save(joinpath(plots_dir, "dionysus_sdtr_radii.png"), plot_radii(r_sdx); px_per_unit = 2)
 println("Saved plots to ", plots_dir)
