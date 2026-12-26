@@ -76,6 +76,17 @@ end
     include("test_repeated_solve.jl")
 end
 
+@testset "STM" begin
+    include("test_stm_utils.jl")
+    include("test_stt.jl")
+end
+
+@testset "State-dependent trust region" begin
+    include("test_nonlinearity_index.jl")
+    include("test_trust_region_state_dependent.jl")
+    include("test_scp_state_dependent.jl")
+end
+
 @testset "Custom dynamics defects" begin
     include("test_fun_get_trajectory_all_algorithms.jl")
 end

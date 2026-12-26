@@ -181,6 +181,7 @@ updates at the reference, without moving it. After `max_null_steps` consecutive 
 | `:null` | null step at a reference with $\chi \leq$ `tol_feas` |
 | `:tol_J0` | objective $\phi \leq$ `tol_J0` with $\chi \leq$ `tol_feas` |
 | `:small_step` | only with `small_step_convergence = true`: accepted ratio step bounded by the trust-region, with $\lvert\Delta J\rvert \leq$ `tol_opt`, $\Delta L \leq$ `tol_opt` and $\chi \leq$ `tol_feas` |
+| `:step` | only with `tol_step` and/or `tol_step_u`: accepted ratio step with $\chi \leq$ `tol_feas` whose change from the reference is at most `tol_step[i]` in every state row $i$ and `tol_step_u[i]` in every control row $i$ (max over nodes; a scalar applies to all rows, `Inf` skips a row) |
 
 The returned solution is always the current iterate: the candidate of an accepted step,
 otherwise the reference. A rejected candidate is never returned.
@@ -192,6 +193,11 @@ otherwise the reference. A rejected candidate is never returned.
     frozen radius on a time-dilation control, as in the
     [hypersensitive example](../examples/example_hypersensitive.md).
 
+!!! warning "Step-size test"
+    `:step` is not a stationarity certificate either: a small trust region also gives a small step.
+    It reproduces the stopping rule of Bernardini, Baresi & Armellin (2024); see
+    [State-dependent trust region](../advanced/state_dependent_trust_region.md).
+
 ## Reading the iteration log
 
 ```
@@ -202,7 +208,13 @@ Iter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |    r_
 `J0` is the objective $\phi$ of the candidate, `r_i` is the first trust-region radius
 $\Delta_{1,1}$, and `acpt.` is the step kind from the [step classification](@ref scp-step-classification).
 `solution.info` stores the history of the recorded iterate in `:J0`, `:ΔJ`, `:χ`, `:w`, `:Δ` and
-`:accept`, together with CPU times in `:cpu_times`.
+`:accept`, together with CPU times in `:cpu_times`. It also stores the ratio-test data of every
+candidate, accepted or not, in `:ρ`, `:ΔL` and `:step_kind`. `:step_kind` is the kind used for the
+decision (`:ratio`, `:restoration`, `:stationary`, `:unresolved` or `:reject`, as in the `acpt.`
+column; an `:unresolved` step at the trust-region ceiling is stored as `:stationary`). `:ΔJ` is `0`
+when the reference is kept (step not accepted), while `:ρ` holds the candidate's `ΔJ/ΔL`; it is a
+ratio-test value only for `:ratio` steps, and is `NaN` when `ΔL = 0`. `:J0` to `:step_kind` have
+`solution.n_iter` entries (only with `store_iterates = true`).
 
 ## Practical guidance
 

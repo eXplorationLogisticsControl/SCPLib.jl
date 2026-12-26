@@ -38,6 +38,12 @@ mutable struct ContinuousProblem <: OptimalControlProblem
 
     u_bias::Matrix
     shooting_method::Symbol
+
+    # second-order (STT) pass for the state-dependent trust region
+    eom_stt!                                # (dy, y, (; params, u), t), or `nothing` until first built
+    stt_reltol::Float64
+    stt_abstol::Float64
+    compute_nonlinearity_index::Bool        # set by `solve!`; see `set_nonlinearity_index!`
 end
 
 
@@ -53,6 +59,10 @@ function Base.show(io::IO, prob::ContinuousProblem)
     @printf("  ODE method      : %s\n", prob.ode_method)
     @printf("  ODE reltol      : %1.4e\n", prob.ode_reltol)
     @printf("  ODE abstol      : %1.4e\n", prob.ode_abstol)
+    if prob.compute_nonlinearity_index
+        @printf("  STT reltol      : %1.4e\n", prob.stt_reltol)
+        @printf("  STT abstol      : %1.4e\n", prob.stt_abstol)
+    end
 end
 
 
@@ -141,6 +151,51 @@ function get_trajectory_augmented(prob::ContinuousProblem, x_ref::Union{Matrix,A
         g_dynamics[:,k] = x_ref[:,k+1] - sol.u[end][1:prob.nx]
     end
     return sols, g_dynamics
+end
+
+
+"""
+    get_trajectory_stt(prob::ContinuousProblem, x_ref, u_ref)
+
+Propagate the second-order (STT) variational equations `prob.eom_stt!` over every shooting
+segment of a multiple-shooting problem, from `x_ref[:,k]` with the segment control
+`u_ref[:,k] + u_bias[:,k]`, at the tolerances `prob.stt_reltol` / `prob.stt_abstol`.
+Builds `prob.eom_stt!` from `prob.eom!` on first use. Returns the ensemble solution; unpack each
+final state with `unpack_continuous_stt_state`.
+"""
+function get_trajectory_stt(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint}, u_ref::Union{Matrix,Adjoint})
+    @assert prob.shooting_method == :multiple "The STT pass supports multiple shooting only"
+    if isnothing(prob.eom_stt!)
+        prob.eom_stt! = get_continuous_stt_eom(prob.eom!, prob.nx, prob.nu)
+    end
+    nx, nu = prob.nx, prob.nu
+    u_pool = make_u_pool(nu, prob.N - 1)
+    p_placeholder = dynamics_input(prob.params, u_pool[1])
+    prob_func = function(ode_problem, ctx_or_i, repeat = nothing)
+        i = ensemble_sim_id(ctx_or_i)
+        fill_segment_control!(u_pool[i], u_ref, prob.u_bias, i)
+        remake(ode_problem,
+            u0 = init_continuous_stt_state(x_ref[:, i], nx, nu),
+            tspan = (prob.times[i], prob.times[i+1]),
+            p = dynamics_input(prob.params, u_pool[i]),
+        )
+    end
+    base_ode_problem = ODEProblem(
+        prob.eom_stt!,
+        init_continuous_stt_state(x_ref[:, 1], nx, nu),
+        [0.0, 1.0],   # place holder
+        p_placeholder,
+    )
+    ensemble_prob = EnsembleProblem(base_ode_problem, prob_func = prob_func)
+    return solve(
+        ensemble_prob,
+        prob.ode_method,
+        prob.ode_ensemble_method;
+        trajectories = prob.N - 1,
+        reltol = prob.stt_reltol,
+        abstol = prob.stt_abstol,
+        verbose = ode_verbose(),
+    )
 end
 
 
@@ -274,6 +329,14 @@ See `set_dynamics_cache!` for more details.
   Signature: `(prob, x_ref, u_ref) -> (g_dynamics_ref, g_ref, h_ref)`. Must register JuMP name
   `:constraint_dynamics`; SCPLib still registers `g_noncvx`/`h_noncvx` constraints when configured.
 - `u_bias::Union{Matrix,Nothing}`: bias on the control
+- `eom_stt!`: second-order (STT) variational equations `eom_stt!(dy, y, (; params, u), t)` with
+  `y = [x; vec(Φ); vec(Ψ)]`, used only by the state-dependent trust region. Built on first use
+  from `eom!` with `get_continuous_stt_eom` if not given; pass
+  `get_continuous_stt_eom(eom, nx, nu; inplace = false)` for an out-of-place `eom` that also has a
+  4-argument method, or your own function with the same layout.
+- `stt_reltol`, `stt_abstol`: ODE tolerances of the STT pass (default `max(ode_reltol, 1e-8)`,
+  `max(ode_abstol, 1e-8)`). The STT only shapes the trust region, so it is integrated more
+  loosely than the first-order pass.
 """
 function ContinuousProblem(
     optimizer,
@@ -299,6 +362,9 @@ function ContinuousProblem(
     set_linearized_constraints!::Union{Function,Nothing} = nothing,
     u_bias::Union{Matrix,Nothing} = nothing,
     shooting_method::Symbol = :multiple,
+    eom_stt! = nothing,
+    stt_reltol::Float64 = max(ode_reltol, 1e-8),
+    stt_abstol::Float64 = max(ode_abstol, 1e-8),
 )
     @assert shooting_method in [:multiple, :forwardbackward]
 
@@ -381,6 +447,10 @@ function ContinuousProblem(
         set_linearized_constraints!,
         u_bias,
         shooting_method,
+        eom_stt!,
+        stt_reltol,
+        stt_abstol,
+        false,
     )
 
     # poopulate JuMP with variables

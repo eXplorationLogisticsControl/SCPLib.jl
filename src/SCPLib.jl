@@ -2,6 +2,7 @@ module SCPLib
 
 using JuMP
 using LinearAlgebra
+using DiffResults
 using ForwardDiff
 using OrdinaryDiffEq
 using Printf
@@ -14,7 +15,9 @@ abstract type AbstractLinearizationCache end
 abstract type TrustRegionAlgorithm <: SCPAlgorithm end
 
 include("utils.jl")
-include("dynamics.jl")
+include("dynamics/dynamics.jl")
+include("dynamics/stm_utils.jl")
+include("dynamics/stt.jl")
 
 include("linearization.jl")
 include("continuous_problem.jl")
@@ -34,6 +37,7 @@ include("problems/quadcopter.jl")
 export dynamics_input, make_u_pool, fill_segment_control!
 export get_continuous_augmented_eom
 export get_impulsive_augmented_eom
+export get_continuous_stt_eom, nonlinearity_index, set_nonlinearity_index!
 
 export ContinuousProblem
 export ImpulsiveProblem
