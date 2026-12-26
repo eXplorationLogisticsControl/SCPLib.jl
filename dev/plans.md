@@ -19,8 +19,10 @@
   - Step 5: solver-level tests and benchmark scripts (`dev/benchmarks/`).
   - Step 6: docs page and CR3BP example.
   - (Steps 2–6 are local, not yet pushed.)
-- **All six steps are implemented.** Open decisions for the user are listed under
-  "Step 5 benchmark findings" below (the pendulum benchmark did not meet the plan's expectation).
+- **All six steps are implemented and reviewed.** The pendulum benchmark does not converge under
+  SCPLib's optimality test, but it reproduces the paper under the paper's step-size stopping rule.
+  See "Paper recheck" and the revised open decisions under "Step 5 benchmark findings" below, and
+  "Handoff notes" at the end.
 
 ---
 
@@ -322,12 +324,59 @@ i.e. on every relinearization.
   `tr_shape_bounds = (0.1, 10)` helps some cases (free-time SCvx* converges for Δ0 = 1, 10;
   fixed-time SCvx for Δ0 = 0.1, 10) but fixed-time SCvx* still never converges; (1e-2, 1e2) is
   close to the default. The default `(1e-3, 1e3)` was therefore left unchanged.
-- **Open decisions (for the user):**
-  - Add tied-row aggregation (e.g. `tr_u_tied_rows = [σ_row]`, ratio of sums above)? Needs `ν`'s
-    numerator and denominator kept per segment in the cache.
-  - Change the `tr_shape_bounds` default, or leave it and document (current state)?
-  - Anything to make the pendulum converge (e.g. a stall exit, or the paper's exact SCvx
-    variant/cost)? The CI pendulum test only checks feasibility and cost bands for now.
+- **Open decisions:** superseded by "Paper recheck" below.
+
+*Paper recheck (2026-12-25), from the full text (`dev/ref/Bernardini et al. 2024 - …pdf`, untracked):*
+- **ν matches.** Eq. (28)/(30): `ν_ij = Σ_i Σ_k |a_ij,k| / Σ_i |φ_ij|`, where `a_ij,k` is the
+  coefficient of `δz_k` in the first-order expansion of the STM entry `φ_ij`, i.e. `Ψ[i,j,k]` (no ½).
+  Same as `nonlinearity_index`. Radii Eq. (32)–(33): `Δ_ij = 1/ν_ij`, constraint
+  `|z_ij − ẑ_ij| ≤ δ_s Δ_ij`, with `δ_s0 = 1` and **no clamp on the shape** (SCPLib adds
+  `tr_shape_bounds` and `Δ_bounds`).
+- **σ's radius is the minimum over segments, as in SCPLib.** σ is one variable. ν is computed for
+  σ in every segment map `T(δz_i, δu_i, δσ)`, and Eq. (34) imposes `|σ − σ̂| ≤ δ_s Δσ_i` *for every
+  node i*. So σ's effective radius is `δ_s min_i Δσ_i`, which is what the tied `u[3,k] == u[3,1]` rows
+  give in SCPLib. The paper's σ is nearly frozen too: Fig. 6 shows σ between 15.68 and 15.715 over 20
+  iterations, and the free-time DACX result is tf = 15.680 (5π = 15.708). **The ratio-of-sums
+  prototype would therefore depart from the paper.** It is an extension, not a fix.
+- **Pendulum cost.** Eq. (36a): `J = ∫ ‖u‖ dν`, with dynamics Eq. (29) (g/l = 1, T_max = 0.5) and
+  (36e) `0 ≤ u ≤ 1` (the norm slack ũ). Discretized in Eq. (14) as `J = σ Σ_{i=1}^{N-1} ũ_i` (no Δτ
+  written) and linearized in Eq. (15)/(35a) as `L = Σ σ̂ ũ_i + Σ σ ũ̂_i` (constant dropped). The
+  reported values (DACX 4.537 / 4.534; GPOPS-II 3.749 free time, 3.952 fixed time) are on the
+  `∫|u| dt` scale, so SCPLib's `c(1) = σ∫ũ dτ` is comparable. GPOPS-II finds lower costs, so DACX's
+  4.53, like SCPLib's 4.37–5.2, is a local minimum. Differences: SCPLib's map also has the integral
+  state c and the slack ũ, which add small terms to `ν_σ`. N is not given for Tables 2–3 (the Fig. 7
+  sweep uses N = 50–200 and δ_s0 = 0.1–1). The initial guess is the same as SCPLib's (linear θ, ψ = 0,
+  u = 0, σ = 5π).
+- **The real difference is the stopping rule.** Algorithm 1 / Table 1: stop when the accepted step
+  is small, `max|ẑ − z*| < tol_z = 1e-3` and `|σ̂ − σ*| < tol_σ = 1e-2`, with N_max = 30. Other
+  settings: ρ = (0, 0.25, 0.9), α = 2 for shrink and expand, λ = 1e3, `γ` = ess sup (∞-norm) of the
+  defects. Small radii make small steps, so this rule is much weaker than SCPLib's `tol_opt`. Judged
+  by it (`dev/benchmarks/pendulum_paper_criterion.jl`, δ_s0 = 1, N = 100), **SCPLib reproduces the
+  paper**:
+
+  | Run | Paper rule met | J there | σ | Paper (DACX) |
+  |---|---|---|---|---|
+  | SCvx, state-dependent, free time | it 25 | 4.548 | 15.652 | 21 it, 4.537, 15.680 |
+  | SCvx, state-dependent, fixed time | it 25 | 4.531 | 5π | 21 it, 4.534 |
+  | SCvx*, state-dependent, free / fixed | it 46 / 53 | 4.589 / 4.570 | | |
+  | SCvx, uniform, free / fixed | it 28 / 25 | 4.385 / 4.400 | | |
+
+  With SCPLib's optimality test, the same state-dependent runs creep to 300 iterations (cause 2
+  above). The paper's own SCvx baseline (Tables 2–3: free time converges for Δ = 2, 5 only, and
+  costs 5.07–5.24) is worse than SCPLib's uniform mode. The benefit the paper claims for the pendulum
+  is robustness: Fig. 7 reports 0 failures in 100 runs vs 10 % for SCvx.
+- **Open decisions (for the user), revised:**
+  1. Add a step-size stopping option to SCvx/SCvx* (e.g. `tol_step` on the accepted
+     `max|Δx|` (+ a separate tolerance for selected control rows like σ), stopping with a status such as
+     `:StepTolerance`), so the paper's setup can be reproduced? This is the change that makes the
+     pendulum "converge" as in the paper.
+  2. Make the pendulum CI test strict once (1) exists (require the paper rule to be met within
+     ~30–50 iterations, J ≈ 4.53 ± 0.05), and drop the `@test_broken`? Or keep the current
+     feasibility/cost-band test and document that SCPLib's optimality test is stricter.
+  3. Tied-row aggregation (ratio of sums): optional extension beyond the paper. Recommend not doing
+     it unless σ freezing hurts a real problem.
+  4. `tr_shape_bounds` default `(1e-3, 1e3)`: the paper has no clamp. Recommend keeping it, since it
+     guards `ν = 0` / `Inf`.
 
 ### Adversarial review of steps 4–5 code (2026-12-25): disposition
 
@@ -438,36 +487,44 @@ precondition, threads and `u_bias`. Mutation testing: 13 mutants, 6 survived (be
 
 Uniform-mode iterate histories are still bit-identical to before step 3 after these fixes.
 
-### Handoff notes (written for step 4; still valid)
+### Handoff notes (after step 6, 2026-12-25)
 
+- **State:** branch `19-state-dependent-trust-region`. Steps 0–6 are done, each adversarially
+  reviewed, with dispositions recorded above. Local commits from `0b34f57` (step 4) onward are not
+  pushed; the user pushes. `docs/build` is tracked but was not rebuilt or committed. The paper PDF is
+  in `dev/ref/` (untracked, 6 MB).
+- **Next steps, in order:**
+  1. Get the user's answers to the revised open decisions in "Paper recheck" above. Decision 1
+     (step-size stopping) is the main one.
+  2. If (1) is approved: implement it in `scvx.jl` / `scvxstar.jl`, off by default, so uniform-mode
+     iterates stay bit-identical (re-run the regression harness below). Then make the pendulum test
+     strict (decision 2), and update the "Bottleneck nodes" caveat in
+     `docs/src/advanced/state_dependent_trust_region.md` and the docstrings.
+  3. Follow the same workflow per change: commit, adversarial review, fix, record the disposition.
+  4. Before merge: run the full suite, rebuild the docs (`julia --project=docs docs/make.jl`), and
+     decide with the user whether to commit `docs/build`. Then open the PR to `main` (the user pushes).
+  5. Later items (out of scope for v1) are listed under "Later" above.
 - **Workflow the user asked for:** for each step, implement it, commit it, then run an
   adversarial review (a fresh agent given the code and spec, not your conclusions). Fix the
   findings, commit, and record the disposition in this file. Don't push; the user pushes.
 - **Running tests:** run from `test/` with `julia --project=.. runtests.jl`, which takes about
-  6 min in total. A single file:
-  `julia --project=.. -e 'using Test; include("../src/SCPLib.jl"); verbosity=0; get_plot=false; include("test_stt.jl")'`.
+  5–6 min in total. A single file:
+  `julia --project=.. -e 'using Test; include("../src/SCPLib.jl"); verbosity=0; get_plot=false; include("test_scp_state_dependent.jl")'`.
   Filter out the `Replacing docs` warnings. The first load compiles for about 1–2 min.
-- **Uniform-mode regression harness** (used for step 3): record `(x, u, x_ref, u_ref, tr.Δ,
-  tr_u.Δ, tr_active)` at every iteration of 23 existing test files by adding a more specific
-  `trust_region_limiting` method that logs and `invoke`s the generic one, `serialize` the log, and
-  compare before/after with `isequal`. Re-create it for step 4 (it lived in the session scratchpad).
+  Expected: everything passes, except the 2 `@test_broken` pendulum convergence checks.
+- **Benchmarks** (not CI; run from the repo root with `julia --project=. dev/benchmarks/<file>`):
+  `pendulum_sdtr.jl` (Δ0 sweep, ≈ 4 min), `pendulum_paper_criterion.jl` (paper stopping rule,
+  ≈ 2 min), `cr3bp_sdtr.jl` (wall-time gate).
+- **Uniform-mode regression harness** (used for steps 3 and 4; it lived in the session scratchpad,
+  so re-create it): record `(x, u, x_ref, u_ref, tr.Δ, tr_u.Δ, tr_active)` at every iteration of
+  the 22 existing solver test files by adding a more specific `trust_region_limiting` method that logs
+  and `invoke`s the generic one. `serialize` the log, and compare before/after with `isequal`.
+  Last result: bit-identical between `4d23904` and `02a5882` (1006 iterations).
 - **Julia closure-capture trap (hit 3 times so far):** if a closure assigns a name that is also a
   local of the enclosing function (`res = …`, or `(; params, u) = pu`), it overwrites that local
   (boxed capture). Use distinct names inside closures.
-- **Where step 4 hooks in:**
-  - Remove the `error(...)` guard at the top of `solve!` in `scvxstar.jl` and `scvx.jl`
-    (marked `TODO(#19 step 4)`).
-  - Validation in `solve!`: `ContinuousProblem`, `shooting_method == :multiple`; warn (choice 5)
-    if `nu > 0` and `use_trustregion_control = false`.
-  - Flag lifecycle (choice 8): every `solve!` of all four algorithms sets
-    `prob.compute_nonlinearity_index` — add a dispatching setter, since only `ContinuousProblem`
-    has the field.
-  - In the reference-update branch, call `set_trust_region_shape!(algo, prob)` between
-    `set_linearized_constraints!` and `set_trust_region_constraints!`. It errors on a stale ν,
-    builds a lazy `tr_u`, and clamps `δ_s` into the effective range.
-  - `clamp_trust_region!` and `mask_unused_control_trust_region!` at the start of `solve!`
-    already handle the mode. `update_trust_region!`'s return value already means "a radius
-    changed", so `flag_trust_region` needs no change.
-  - Iteration printout: show `δ_s` in the Δ column in this mode; store `solution.info[:δ_s]`.
-  - `tr_shape_bounds = (1e-3, 1e3)` is accepted as the default for now; don't change it in
-    step 4 (step 5's pendulum benchmark may tune it).
+- **Where the mode hooks in:** `prepare_trust_region_mode!` (validation + flag) at the top of
+  `solve!`; `set_trust_region_shape!` between `set_linearized_constraints!` and
+  `set_trust_region_constraints!` on every relinearization; `update_trust_region!` scales `δ_s`.
+  `δ_s` is clamped only into `δ_bounds` (see the steps 4–5 review disposition).
+  `trust_region_display_size` / `iteration_header` handle the log.

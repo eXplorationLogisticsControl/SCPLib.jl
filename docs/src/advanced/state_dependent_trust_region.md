@@ -122,7 +122,8 @@ example, `tol_opt = tol_feas = 1e-6`, it is 19 iterations instead of 45.)
   nodes are dense.
 - **Tied variables.** A variable that is shared by all segments through equality constraints,
   e.g. a time-dilation control σ copied into every control column, gets the smallest of its
-  per-segment radii. A single segment where the first-order sensitivity to σ nearly vanishes (for
+  per-segment radii. This matches the paper, which bounds its single σ by one constraint per node
+  (Eq. (34)). A single segment where the first-order sensitivity to σ nearly vanishes (for
   example, a trajectory that starts at an equilibrium) can then freeze σ for the whole solve.
 - **Bottleneck nodes.** The step is limited by the nodes with the largest `ν`. When their radii
   are much smaller than the rest, the predicted decrease can become as small as the merit-function
@@ -132,7 +133,10 @@ example, `tol_opt = tol_feas = 1e-6`, it is 19 iterations instead of 45.)
   (SCvx*/SCvx, fixed and free time, `Δ0` from 0.01 to 10) converges in 300 iterations, while the
   uniform mode converges in 14 of them (22–162 iterations); see
   `dev/benchmarks/pendulum_sdtr.jl`. Narrower `tr_shape_bounds`, e.g. `(0.1, 10)`, help in some of
-  these cases but not all.
+  these cases but not all. The paper uses a weaker stopping rule: it stops once the accepted step is
+  small (`max|Δx| < 1e-3`, `|Δσ| < 1e-2`). Under that rule SCvx in this mode stops after 25
+  iterations with J ≈ 4.55 (free time) and 4.53 (fixed time), close to the paper's 21 iterations and
+  J = 4.537 / 4.534; see `dev/benchmarks/pendulum_paper_criterion.jl`.
 - **Constraints.** Only the dynamics drive `ν`. The nonlinearity of `g_noncvx` and `h_noncvx` is
   ignored.
 

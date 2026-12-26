@@ -259,7 +259,10 @@ Pendulum benchmark (paper §4.1), N = 100, paper settings (`rhos = (0, 0.25, 0.9
 `δ_s0 = 1`, control trust region on σ only). In state-dependent mode SCPLib's SCvx/SCvx* do not
 converge on this problem (they creep with ρ inside the "keep" band until `maxiter`; see
 "Step 5 benchmark findings" in `dev/plans.md` and `dev/benchmarks/pendulum_sdtr.jl`), so this
-checks a feasible swing-up with a sensible cost, and marks convergence as `@test_broken`.
+checks a feasible swing-up with a sensible cost, and marks convergence as `@test_broken`. (The paper
+stops on a small step instead, `max|Δx| < 1e-3`. By that rule SCvx with `δ_s0 = 1` stops after 25
+iterations with J ≈ 4.53–4.55, vs. the paper's 21 and 4.537; see
+`dev/benchmarks/pendulum_paper_criterion.jl`.)
 """
 function test_sdtr_pendulum_benchmark(; verbosity::Int = 0)
     N = 100
