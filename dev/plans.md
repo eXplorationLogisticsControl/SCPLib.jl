@@ -579,3 +579,174 @@ Uniform-mode iterate histories are still bit-identical to before step 3 after th
   `set_trust_region_constraints!` on every relinearization; `update_trust_region!` scales `δ_s`.
   `δ_s` is clamped only into `δ_bounds` (see the steps 4–5 review disposition).
   `trust_region_display_size` / `iteration_header` handle the log.
+
+---
+
+## Plan: Earth–Dionysus transfer of the paper (§4.2) (2026-12-25)
+
+Goal: reproduce §4.2 of Bernardini, Baresi & Armellin (2024) with SCPLib's state-dependent trust
+region and compare it with the uniform trust region. Paper: DACX reaches **2719.34 kg in 21
+iterations** (indirect 2720.07 kg, GPOPS-II 2710.81 kg). The existing `msfwd_dionysus.jl`
+(SCvx*, uniform, N = 41, straight-line guess) ends `:Feasible` at 1985.9 kg after 149 iterations.
+
+### User decisions (2026-12-25)
+
+| Topic | Decision |
+|---|---|
+| Time of flight | Fixed, σ = 3534 d (Table 4). No σ control row, so no σ trust region and no `tol_step_u` |
+| Algorithm | `SCvx` (closest to Algorithm 1). `SCvxStar` maybe later, on request |
+| Boundary values | Table 4's r0, v0, rf, vf (not the ephemeris); report how far the ephemeris target is |
+| Fig. 14-style sweep | Skip unless the main runs make it interesting (the plan review made it so; see "Expected outcome") |
+| Workflow | Adversarial review of this plan, then commit + adversarial code review per step |
+
+### Formulation (as in the paper's Eqs. (1), (16), (35), fixed time)
+
+- State `x = [p, f, g, h, k, L, m]` (MEE + mass, m normalized by m0 = 4000 kg), control
+  `u = [u_r, u_t, u_n, Γ]` (RTN throttle and its norm slack). Dynamics: the MEE Gauss equations with
+  acceleration `(c1/m) u[1:3]`, `c1 = (T_max/1e3) / (m0 · LU/TU²)` (T in kN since LU is in km;
+  0.013491), and `ṁ = −c2 Γ`, `c2 = (T_max/1e3) / (Isp g0/1e3) / (m0/TU)` (0.013653). Same
+  `eom_mee!` as `msfwd_dionysus.jl`.
+- Units: Table 4, LU = 149 597 870.7 km, TU = 5 022 642.8917 s, so μ_sun = 1 in these units
+  (`sqrt(LU³/μ_sun)` with μ_sun = 132 712 440 018 km³/s² gives TU to 7e-11 relative); g0 = 9.81.
+  tof = 3534 d = 60.792 TU.
+- Constraints: `‖u[1:3]‖ ≤ Γ ≤ 1` (SOC), `x[:,1] = [mee(r0,v0); 1]`, `x[1:6,N] = mee(rf,vf)` with
+  `L_f += 2π·5` (linear in MEE, as Eq. (16d) — so **no `g_noncvx`**, `prob.ng = 0`), and the mass
+  bounds `m_min ≤ m ≤ 1` at every node (the paper bounds only `z_N`, Eq. (35d); equivalent since
+  `ṁ ≤ 0`). The paper caps the mass trust region at 1 and at the dry mass (p. 15); the model
+  constraints give the same feasible set. Table 4 gives no dry mass: use `m_min = 0.1` (as
+  `msfwd_dionysus.jl`); it should not be active (the answer is ≈ 0.68).
+  No monotonic-L or `p ≥ 0.8` constraints (the paper has none); add them only if a run needs them,
+  and record it.
+- Cost: maximize `m_N` (`objective = −x[7,N]`). With fixed time and `ṁ = −c2 Γ`, this is the
+  paper's `σ Σ Γ_i` up to the factor `1/c2 ≈ 73` and a constant. The penalty is SCvx's l1 norm of
+  the defects (the paper: ess sup). The reviewer checked that the paper's cost scaling gives the
+  same SD-x run (22 iterations, 2713.00 kg at N = 100).
+- Revolutions: the paper's Fig. 10 guess has 6 arcs, i.e. L goes from L0 ≈ 1.5955 rad to
+  `L_f + 2π·5` (L_f ≈ 2.3669), ≈ 5.1 revolutions. Confirmed by the guess timing (below).
+- Integrator: `Vern7()`, `EnsembleThreads()`, default tolerances (as the existing example).
+  Record the thread count.
+
+### Initial guess (Algorithm 2, interpreted)
+
+1. `N_arc = 6`. Arc states `x_i`, i = 1…6: `(p, f, g, h, k)` linearly spaced from mee0 to meef
+   (so arc 1 is the Earth orbit, arc 6 Dionysus' orbit).
+2. Arc i coasts (Keplerian: only L moves) from `L_start` to `L_end`: arc 1 from L0 to 2π; arc i
+   (2…5) from 2π(i−1) to 2πi; arc 6 from 10π to `L_f + 10π`. The coast time of each arc comes from
+   Kepler's equation on that arc's orbit. Assert `L0, L_f ∈ (−π, π]` handling is right (`L_f > L0`
+   after adding 10π, and `L0 < 2π`).
+3. Join the arcs in time and rescale linearly by `tof/T_guess`, then sample at N equally spaced
+   nodes (elements piecewise constant per arc, L interpolated from a dense sample of each arc).
+   Nodes 1 and N are set exactly to the boundary values, so the first step is a ratio step.
+4. Mass `m = 1`, `u = 0` at every node (as §4.3: "control profile is set to zero as done in the
+   previous scenarios").
+
+Reviewer check: the six arcs last 273.9, 433.4, 526.6, 659.6, 860.8, 769.4 d (T_guess = 3523.7 d,
+factor 1.0029), and the arc ends (274, 707, 1234, 1894, 2755 d) line up with the ends of the thrust
+arcs in Fig. 11b (≈ 300, 750, 1270, 1890, 2760 d). N_rev = 5 or 7 arcs would need factors 1.22 / 0.85.
+So this reading is very likely the paper's.
+
+### Runs and settings
+
+- **Headline N = 200, plus N = 100.** The reviewer's SD-x reaches 2719.39 kg (16 iterations) at
+  N = 200 but 2713.00 kg (22) at N = 100, so the 6 kg gap at N = 100 is the mesh, not the method.
+- Paper settings (Table 1, assumed for §4.2), **for every run**: `rhos = (0.0, 0.25, 0.9)`,
+  `alphas = (2.0, 2.0)` (the SCvx defaults differ), `w = 1e3` (λ), `maxiter = 30`, stop on the step
+  rule `tol_step = 1e-3` on all 7 states (normalized; the mass is part of z), `tol_feas = 1e-6`.
+- Runs (all SCvx, same guess, each `solve!` given `copy(x_guess), copy(u_guess)` because `solve!`
+  writes into the reference it is passed):
+
+  | Run | `trust_region_type` | Control TR | Δ0 |
+  |---|---|---|---|
+  | SD-x (paper) | `:state_dependent` | off (warning expected) | δ_s0 = 1 |
+  | SD-xu | `:state_dependent` | on, all 4 rows (`tr_u_rows = nothing`) | δ_s0 = 1 |
+  | U-x | `:uniform` | off | 0.1 and 1 |
+  | U-xu | `:uniform` | on, `Δ0_u = Δ0` | 0.1 and 1 |
+
+- **A stop by the step rule is not convergence.** Each run is also repeated without `tol_step`
+  (`tol_opt` default 1e-6, `maxiter = 200`), and the table reports both: the step-rule stop
+  (iterations, mass) and whether/where it becomes stationary (`converged_by`, iterations, mass,
+  final trust-region size, trust region active). Reviewer example: U-xu stops by `:step` at 2516 kg
+  while still creeping (TR 1.95e-4, ρ ≈ 0.29).
+- Report per run: status, `converged_by`, iterations, final mass (kg), max dynamics defect, max
+  terminal error (MEE and Cartesian after `mee2rv`), wall time from `info[:cpu_times][:time_total]`.
+  Warm-up: one short solve (`maxiter = 2`, fresh copies) per configuration first, so compilation
+  is not counted. The paper's 48 s (MATLAB/DA) is not comparable.
+- Also report the gap between Table 4's rf/vf and the ephemeris target of `msfwd_dionysus.jl`
+  (reviewer: 0.064 AU, 449 m/s; the orbit's closest point to rf is 7.9 d later and still 0.0028 AU,
+  22 m/s off). **So `msfwd_dionysus.jl` is a different problem** (other target, SCvx*, `g_noncvx`
+  rendezvous, p/L constraints, mass guess, N = 41); its 1986 kg is not attributed to any one cause.
+- **Expected outcome (from the review):** at the paper's settings uniform (U-x) and state-dependent
+  (SD-x) reach about the same mass in about the same number of iterations (N = 100: 2713–2715 kg,
+  20–23 iterations). The paper's claim is robustness (Fig. 14: uniform 90 %, DACX 100 % success),
+  which only a sweep tests. **So the Fig. 14-style sweep is in scope** (cheap: ≈ 15–25 s per run):
+  N ∈ {50, 100, 200} × Δ0 ∈ {0.1, 0.5, 1} for SD-x and U-x, as `dev/benchmarks/dionysus_sdtr.jl`.
+  "Success" = step-rule stop within 30 iterations with χ ≤ tol_feas; also report the mass and
+  whether the run is stationary when rerun without `tol_step`.
+
+### Plots (`examples/dionysus/plots/`)
+
+- Guess vs Fig. 10: 3D trajectory of the guess (arcs), initial/final orbits.
+- Fig. 11: solution trajectory (thrust arcs highlighted) and control (u_r, u_t, u_n, ‖u‖ vs days).
+- Fig. 12: δ_s and ρ per iteration (SD runs; all candidates, including rejected ones), with the
+  uniform Δ for comparison.
+- Fig. 13: state-dependent radii `info[:Δ][end][j, k]` (not `algo.tr.Δ`, which is updated past the
+  last subproblem on `MaxIterReached`) per element (p, f, g, h, k, L, m), as color on the XY
+  projection of the nodes. No σ panel (fixed time). Paper's qualitative claims to check: small
+  radii at pericenter nodes; h, k radii differ from L. Reviewer: at the guess, radii are in the
+  paper's ranges (f 0.008–0.056, L 0.010–0.035, m 0.15–0.41 vs 0.01–0.055, 0.015–0.035, 0.1–0.5).
+
+### Library change needed
+
+ρ is not stored: `solution.info` has `ΔJ` (0 for a rejected step) but not `ΔL` or ρ, and the
+callback is `callback(algo, solution, it, J0, χ)`. Plan: inside `if store_iterates`, push the raw
+`rho_i`, `ΔL` and `step_kind` of **every** iteration (accepted or not) into new
+`solution.info[:ρ]`, `info[:ΔL]`, `info[:step_kind]`, in `solve!(::SCvx)` and `solve!(::SCvxStar)`
+(kept symmetric). ρ is meaningful only for `step_kind == :ratio` (`NaN` possible when ΔL = 0);
+documented. Test: lengths match `info[:J0]`, ρ of `:ratio` steps equals ΔJ/ΔL of accepted ones,
+rejected steps have ρ < rhos[1]. No log or iterate change.
+
+### Steps (commit + adversarial review after each)
+
+1. **Setup and guess**: new example file
+   `examples/dionysus/ex_scvx_dionysus_state_dependent_tr.jl` with constants, Table 4 boundary
+   values, MEE conversion, `L_f + 10π`, the Algorithm 2 guess and its plot; print the ephemeris gap
+   and the time-rescale factor. No solves yet.
+2. **`info[:ρ]` / `info[:ΔL]` / `info[:step_kind]`** in SCvx and SCvx* + test.
+3. **Runs**: the configurations above at N = 200 and 100, step-rule and stationarity reruns,
+   comparison table, Figs. 11–13 plots.
+4. **Sweep** (`dev/benchmarks/dionysus_sdtr.jl`).
+5. **Record** the results and discrepancies in this file; ask the user about docs.
+
+### Risks / things that may need tuning (to record, not silently change)
+
+- Without a control TR, the thrust enters nonlinearly (through `1/m` and the MEE matrix), so the
+  ratio test may reject often (SD-x: 7 of 22 candidates rejected in the reviewer's run).
+- SD-xu: at the guess the shape of u_r, u_t, u_n is only 0.11–0.40 (Γ: 15–42), so with δ_s ≈ 0.03
+  the thrust direction moves by ~0.003–0.01 per iteration; expect `MaxIterReached` at 30
+  (reviewer: 2110.8 kg, defect 0.022) and explain it.
+- Measured ν at the guess (reviewer): L 0.58–2.1 and p, f, g 0.35–2.6 (shapes 0.4–2.8, no clipping);
+  h, k 1e-4–4e-2 (shapes 27–1000, h clips at 1e3 at 7 nodes); m 0.05–0.13.
+- At δ_s = 1 the p radius reaches ≈ 2 around p ≈ 1: a candidate with p ≤ 0 would throw a
+  `DomainError` (`sqrt`) instead of being rejected. Not seen by the reviewer; if it happens, add a
+  `p ≥ p_min` model constraint and record it.
+- STT pass: 0.25 s per relinearization at N = 100 (not a bottleneck).
+
+### Adversarial review of the plan (2026-12-25): disposition
+
+The reviewer ran the plan's own setup (short scripts, not committed). Their numbers are
+provisional until step 3 reproduces them.
+
+| Finding | Disposition |
+|---|---|
+| N = 100 is 6 kg below the paper; N = 200 gives 2719.39 kg in 16 iterations | Accepted: N = 200 headline, N = 100 second row |
+| Headline runs will show no SD advantage; the paper's claim is robustness (Fig. 14) | Accepted: expected outcome stated; sweep moved into scope (step 4) |
+| A step-rule stop is not convergence (U-xu stops at 2516 kg while creeping) | Accepted: every run also rerun without `tol_step`; both reported |
+| `info[:ρ]` must hold every candidate (Fig. 12 shows rejected ρ < 0), not the stored-iterate ΔJ rule | Accepted: raw ρ, ΔL, step_kind pushed every iteration under `store_iterates` |
+| `solve!` overwrites the reference passed in (`scvx.jl:521-522`) | Accepted: fresh copies for every solve, warm-ups included |
+| "If uniform reaches 2719 kg, the old example's 1986 kg is due to guess/mesh" is unsupported: different target (0.064 AU off), algorithm, constraints | Accepted: attribution dropped; differences recorded |
+| Control-TR runs under-specified (`Δ0_u` default 0.1; SCvx default `rhos`/`alphas`); SD-xu fails | Accepted: `Δ0_u = Δ0`, paper `rhos`/`alphas` for all; SD-xu failure to be explained |
+| Algorithm 2 reading confirmed by the arc timing; assert L range; exact end nodes | Accepted |
+| Update risks with measured ν / STT time; p ≤ 0 `DomainError` risk | Accepted |
+| Cost scale (1/c2) and l1 vs ess-sup penalty | Noted in the formulation |
+| Fig. 13 should use `info[:Δ][end]` | Accepted |
+| Nits: c1 in kN, TU check 7e-11, mass bound only at z_N in the paper, use `cpu_times` | Accepted |
