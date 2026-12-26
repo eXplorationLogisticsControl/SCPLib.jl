@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use SCPLib.jl in your work, please cite it using the metadata below."
+title: "SCPLib.jl: Sequential Convex Programming library"
+type: software
+authors:
+  - given-names: Yuri
+    family-names: Shimane
+version: 0.2.0
+license: MIT
+repository-code: "https://github.com/eXplorationLogisticsControl/SCPLib.jl"
+url: "https://explorationlogisticscontrol.github.io/SCPLib.jl"
+abstract: >-
+  SCPLib.jl is a Julia library for solving discretized non-convex optimal
+  control problems with sequential convex programming. It provides trust-region
+  algorithms (SCvx, SCvx*, a fixed trust-region weight scheme and a
+  prox-linear method), continuous, impulsive and mixed control problems with
+  multiple shooting, and a state-dependent trust region based on state-transition
+  tensors. Convex subproblems are built with JuMP.
+keywords:
+  - sequential convex programming
+  - successive convexification
+  - optimal control
+  - trajectory optimization
+  - trust region
+  - Julia
