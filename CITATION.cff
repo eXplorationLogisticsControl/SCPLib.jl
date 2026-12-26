@@ -5,7 +5,7 @@ type: software
 authors:
   - given-names: Yuri
     family-names: Shimane
-version: 0.2.0
+version: 0.2.1
 license: MIT
 repository-code: "https://github.com/eXplorationLogisticsControl/SCPLib.jl"
 url: "https://explorationlogisticscontrol.github.io/SCPLib.jl"
