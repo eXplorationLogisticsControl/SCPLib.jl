@@ -1,13 +1,15 @@
 """
 Earth–Dionysus fuel-optimal transfer of Bernardini, Baresi & Armellin (2024), §4.2, with SCvx:
-state-dependent vs uniform trust region.
+state-dependent vs uniform trust region, at the paper's settings and stopping rule.
 
-Setup as in the paper (Table 4, Eqs. (16)/(35)) at a fixed time of flight:
-- state `x = [p, f, g, h, k, L, m]` (modified equinoctial elements + mass), control
-  `u = [u_r, u_t, u_n, Γ]` (RTN throttle with `‖u[1:3]‖ ≤ Γ ≤ 1`), `ṁ = −c2 Γ`;
-- boundary conditions from Table 4 in MEE, with 5 extra revolutions on the final L; the terminal
-  condition is linear in MEE, so there is no non-convex rendezvous constraint;
-- initial guess from the paper's Algorithm 2 (coasting arcs on orbits spaced between the two).
+The setup (Table 4 constants and boundary values, MEE dynamics, the paper's Algorithm 2 initial
+guess, the problem and the run configurations) is in `dionysus_sdtr_setup.jl`. This script runs
+every configuration at N = 200 with the paper's step-size stopping rule (`maxiter = 30`), prints a
+comparison, and saves plots in the style of the paper's Figs. 10–13 to `plots/`.
+The N = 100 runs, the runs without the step rule (does the solve become stationary?) and a Fig. 14
+style sweep are in `dev/benchmarks/dionysus_sdtr.jl`.
+
+Paper (DACX): 2719.34 kg in 21 iterations; indirect method 2720.07 kg; GPOPS-II 2710.81 kg.
 
 Run from this directory:
 
@@ -24,142 +26,11 @@ using Printf
 import AstrodynamicsCore: Planet, eph, kep2rv, ma2ta, mee2rv, rv2mee
 
 include(joinpath(@__DIR__, "../../src/SCPLib.jl"))
+include(joinpath(@__DIR__, "dionysus_sdtr_setup.jl"))
 
-
-# -------------------- constants (Table 4) -------------------- #
-const MU_SUN = 132712440018.0     # km^3/s^2
-const LU = 149597870.7            # km
-const TU = 5022642.8917           # s; sqrt(LU^3 / MU_SUN) to 7e-11, so μ = 1 below
-const VU = LU / TU                # km/s
-const G0 = 9.81                   # m/s^2
-const MASS = 4000.0               # kg
-const THRUST = 0.32               # N
-const ISP = 3000.0                # s
-const TOF_DAYS = 3534.0           # d (fixed)
-const N_EXTRA_REV = 5             # final L = L_f + 2π·5 (6 arcs in the Algorithm 2 guess)
-const M_MIN = 0.1                 # dry-mass bound (not given in Table 4; inactive at the optimum)
-
-params = (;
-    μ = MU_SUN / (VU^2 * LU),                                  # = 1 to round-off
-    c1 = THRUST / 1e3 / (MASS * LU / TU^2),                    # thrust acceleration at m = 1
-    c2 = THRUST / 1e3 / (ISP * G0 / 1e3) / (MASS / TU),        # mass flow at full throttle
-)
-tof = TOF_DAYS * 86400 / TU
-
-# Table 4 boundary values (normalized units)
-r0 = [-0.0243, 0.9833, -1.5111e-5]
-v0 = [-1.016, -0.0284, 1.6951e-6]
-rf = [-2.0406, 2.0518, 0.5543]
-vf = [-0.1423, -0.4511, 0.0189]
-mee0 = rv2mee([r0; v0], params.μ)
-meef = rv2mee([rf; vf], params.μ)
-@assert -π < mee0[6] <= π && -π < meef[6] <= π
-meef[6] += 2π * N_EXTRA_REV
-@assert mee0[6] < 2π < meef[6] - 2π * (N_EXTRA_REV - 1)
-
-nx, nu = 7, 4
-x_initial = [mee0; 1.0]
-
-
-# -------------------- dynamics -------------------- #
-"""MEE + mass equations of motion with RTN thrust `(c1/m) u[1:3]` and `ṁ = −c2 Γ`"""
-function eom_mee!(dx, x, pu, t)
-    μ_, c1_, c2_ = pu.params.μ, pu.params.c1, pu.params.c2
-    u_ = pu.u
-    p, f, g, h, k, L, mass = x[1:7]
-    cosL, sinL = cos(L), sin(L)
-    s2 = 1 + h^2 + k^2
-    w = 1 + f * cosL + g * sinL
-    hsinL_kcosL = h * sinL - k * cosL
-    B_mee = sqrt(p / μ_) * [
-        0     2p / w                    0;
-        sinL  ((1 + w) * cosL + f) / w  -g / w * hsinL_kcosL;
-        -cosL ((1 + w) * sinL + g) / w   f / w * hsinL_kcosL;
-        0     0                          1 / w * s2 / 2 * cosL;
-        0     0                          1 / w * s2 / 2 * sinL;
-        0     0                          1 / w * hsinL_kcosL
-    ]
-    D = [0.0, 0.0, 0.0, 0.0, 0.0, sqrt(μ_ / p^3) * w^2]
-    dx[1:6] = B_mee * (c1_ / mass) * u_[1:3] + D
-    dx[7] = -c2_ * u_[4]
-    return nothing
-end
-
-
-# -------------------- initial guess (Algorithm 2) -------------------- #
-"""
-    coast_arcs(n_arc)
-
-Algorithm 2 of the paper: `n_arc` orbits with `(p, f, g, h, k)` linearly spaced from the initial to
-the final orbit. Arc 1 coasts from the initial L to 2π, arc `i` from `2π(i−1)` to `2πi`, and the last
-arc from `2π(n_arc−1)` to the final L. Returns the ODE solutions of the arcs and their durations.
-"""
-function coast_arcs(n_arc::Int)
-    arcs = []
-    for i in 1:n_arc
-        α = (i - 1) / (n_arc - 1)
-        elements = (1 - α) * mee0[1:5] + α * meef[1:5]
-        L_start = i == 1 ? mee0[6] : 2π * (i - 1)
-        L_end = i == n_arc ? meef[6] : 2π * i
-        stop_at_L_end = ContinuousCallback((x, t, integrator) -> x[6] - L_end, terminate!)
-        ode = ODEProblem(eom_mee!, [elements; L_start; 1.0], (0.0, 10 * tof), (; params, u = zeros(nu)))
-        sol = solve(ode, Vern7(); callback = stop_at_L_end, reltol = 1e-12, abstol = 1e-12)
-        @assert sol.retcode == ReturnCode.Terminated
-        push!(arcs, sol)
-    end
-    return arcs, [sol.t[end] for sol in arcs]
-end
-
-"""
-    initial_guess(N; n_arc = N_EXTRA_REV + 1)
-
-Join the coast arcs in time, rescale the joined time span to `tof`, and sample `N` nodes equally
-spaced in time. Mass is 1 and the controls are 0 (paper: "control profile is set to zero").
-Nodes 1 and N are set exactly to the boundary values. Returns `(x_ref, u_ref, info)`.
-"""
-function initial_guess(N::Int; n_arc::Int = N_EXTRA_REV + 1)
-    arcs, durations = coast_arcs(n_arc)
-    t_ends = cumsum(durations)
-    scale = tof / t_ends[end]                         # time-rescale factor of the joined arcs
-    x_ref = zeros(nx, N)
-    for (j, τ) in enumerate(LinRange(0.0, tof, N))
-        t = τ / scale
-        i = min(searchsortedfirst(t_ends, t), n_arc)  # arc that holds time t
-        t_arc = t - (i == 1 ? 0.0 : t_ends[i-1])
-        x_ref[:, j] = arcs[i](clamp(t_arc, 0.0, durations[i]))
-    end
-    x_ref[:, 1] = x_initial
-    x_ref[1:6, N] = meef
-    u_ref = zeros(nu, N - 1)
-    return x_ref, u_ref, (; arcs, durations, scale)
-end
-
-
-# -------------------- checks and guess plot -------------------- #
-"""Cartesian position of the MEE columns of `mee`"""
-positions(mee::AbstractMatrix) = hcat([mee2rv(collect(mee[1:6, j]), params.μ)[1:3] for j in axes(mee, 2)]...)
-
-"""One revolution of the orbit with elements `mee[1:5]` (only L varies on a coast)"""
-orbit_positions(mee) = positions(hcat([[mee[1:5]; L] for L in LinRange(0, 2π, 300)]...))
-
-"""Gap between Table 4's target and the ephemeris target of `msfwd_dionysus.jl`"""
-function ephemeris_gap()
-    DU_old = 149.6e6
-    VU_old = sqrt(MU_SUN / DU_old)
-    TU_old = DU_old / VU_old
-    μ_old = MU_SUN / (VU_old^2 * DU_old)
-    TA0 = ma2ta(deg2rad(114.4232), 0.542)
-    kepf = [2.2, 0.542, deg2rad(13.6), deg2rad(82.2), deg2rad(204.2), TA0]
-    orbit_final = Planet(μ_old, 0.0, kep2rv(kepf, μ_old), "final")
-    tof_old = TOF_DAYS * 86400 / TU_old
-    rv_eph = eph(orbit_final, tof_old + (56284 - 53400) * 86400 / TU_old)
-    dr = norm(rv_eph[1:3] * DU_old / LU - rf)                    # AU
-    dv = norm(rv_eph[4:6] * VU_old - vf * VU) * 1e3              # m/s
-    return dr, dv
-end
-
-N_guess = 200
-x_guess, u_guess, guess_info = initial_guess(N_guess)
+N = 200
+guess = initial_guess(N)
+x_guess, u_guess, guess_info = guess
 eph_dr, eph_dv = ephemeris_gap()
 
 println("Threads                 : ", Threads.nthreads())
@@ -174,22 +45,115 @@ println("arc durations (d)       : ", join([@sprintf("%.1f", d * TU / 86400) for
 
 plots_dir = joinpath(@__DIR__, "plots")
 mkpath(plots_dir)
-
-fig_guess = Figure(size = (900, 700))
-ax_guess = Axis3(fig_guess[1, 1]; aspect = :data, xlabel = "X, AU", ylabel = "Y, AU", zlabel = "Z, AU",
-                 title = "Initial guess (Algorithm 2, $(N_EXTRA_REV + 1) arcs, N = $N_guess)")
 orbit0, orbitf = orbit_positions(mee0), orbit_positions(meef)
-lines!(ax_guess, orbit0[1, :], orbit0[2, :], orbit0[3, :], color = :limegreen, linewidth = 1.0, label = "Initial orbit")
-lines!(ax_guess, orbitf[1, :], orbitf[2, :], orbitf[3, :], color = :blue, linewidth = 1.0, label = "Final orbit")
+const COLOR_ORBIT0, COLOR_ORBITF = :blue, :green      # as in the paper's figures
+
+"""Initial and final orbits and the boundary points on a 3D axis"""
+function plot_orbits!(ax)
+    lines!(ax, orbit0[1, :], orbit0[2, :], orbit0[3, :], color = COLOR_ORBIT0, linewidth = 1.0, label = "Initial orbit")
+    lines!(ax, orbitf[1, :], orbitf[2, :], orbitf[3, :], color = COLOR_ORBITF, linewidth = 1.0, label = "Final orbit")
+    scatter!(ax, [r0[1]], [r0[2]], [r0[3]], color = COLOR_ORBIT0, markersize = 12, label = "X0")
+    scatter!(ax, [rf[1]], [rf[2]], [rf[3]], color = COLOR_ORBITF, markersize = 12, label = "Xf")
+end
+
+
+# -------------------- guess (Fig. 10) -------------------- #
+fig_guess = Figure(size = (900, 650))
+ax_guess = Axis3(fig_guess[1, 1]; aspect = :data, xlabel = "X, AU", ylabel = "Y, AU", zlabel = "Z, AU",
+                 title = "Initial guess (Algorithm 2, $N_ARC arcs, N = $N)")
 for (i, arc) in enumerate(guess_info.arcs)
     arc_rv = positions(Array(arc(LinRange(0.0, arc.t[end], 200))))
     lines!(ax_guess, arc_rv[1, :], arc_rv[2, :], arc_rv[3, :], color = :black, linewidth = 0.8,
            label = i == 1 ? "Guess" : nothing)
 end
-node_rv = positions(x_guess)
-scatter!(ax_guess, node_rv[1, :], node_rv[2, :], node_rv[3, :], color = :black, markersize = 3)
-scatter!(ax_guess, [r0[1]], [r0[2]], [r0[3]], color = :limegreen, markersize = 12, label = "X0")
-scatter!(ax_guess, [rf[1]], [rf[2]], [rf[3]], color = :blue, markersize = 12, label = "Xf")
+plot_orbits!(ax_guess)
 Legend(fig_guess[1, 2], ax_guess)
 save(joinpath(plots_dir, "dionysus_sdtr_guess.png"), fig_guess; px_per_unit = 2)
-println("Saved plot to ", joinpath(plots_dir, "dionysus_sdtr_guess.png"))
+
+
+# -------------------- runs -------------------- #
+# warm-up (compilation) so that the reported times are run times
+for cfg in CONFIGS
+    run_case(cfg, N; maxiter = 2, guess = guess)
+end
+results = [run_case(cfg, N; guess = guess) for cfg in CONFIGS]
+
+println("\nN = $N, paper settings, step-size stopping rule (max|Δx| ≤ 1e-3), maxiter = 30")
+println("(paper, DACX: 2719.34 kg in 21 iterations; indirect 2720.07 kg; GPOPS-II 2710.81 kg)")
+print_results(results)
+result_by_name = Dict(r.name => r for r in results)
+
+
+# -------------------- solution (Fig. 11) -------------------- #
+"""Trajectory (thrust arcs in red) and control of one run"""
+function plot_solution(r)
+    fig = Figure(size = (1200, 550))
+    ax3d = Axis3(fig[1, 1]; aspect = :data, xlabel = "X, AU", ylabel = "Y, AU", zlabel = "Z, AU",
+                 title = "$(r.name), N = $(r.N): m_f = $(@sprintf("%.2f", r.mf_kg)) kg")
+    sols, _ = SCPLib.get_trajectory(r.prob, r.sol.x, r.sol.u)
+    for (k, sol) in enumerate(sols)
+        rv = positions(Array(sol))
+        lines!(ax3d, rv[1, :], rv[2, :], rv[3, :], color = r.sol.u[4, k] > 1e-2 ? :red : :black,
+               linewidth = 1.0)
+    end
+    plot_orbits!(ax3d)
+    t_days = collect(node_times(r.N)) .* TU ./ 86400
+    ax_u = Axis(fig[1, 2]; xlabel = "Time, d", ylabel = "Throttle")
+    u_norm = [norm(r.sol.u[1:3, k]) for k in axes(r.sol.u, 2)]
+    for (row, label) in zip((u_norm, r.sol.u[1, :], r.sol.u[2, :], r.sol.u[3, :]), ("‖u‖", "u_r", "u_t", "u_n"))
+        stairs!(ax_u, t_days, [row; row[end]], step = :post, label = label, linewidth = 1.0)
+    end
+    axislegend(ax_u; position = :rb)
+    return fig
+end
+save(joinpath(plots_dir, "dionysus_sdtr_solution.png"), plot_solution(result_by_name["SD-x"]); px_per_unit = 2)
+
+
+# -------------------- δ_s, ρ and history (Fig. 12) -------------------- #
+fig_hist = Figure(size = (1100, 750))
+ax_δ = Axis(fig_hist[1, 1]; xlabel = "Iteration", ylabel = "δ_s (SD) / Δ (uniform)", yscale = log10,
+            title = "Trust-region scaling")
+ax_ρ = Axis(fig_hist[1, 2]; xlabel = "Iteration", ylabel = "ρ (ratio steps)", title = "Ratio ρ")
+ax_m = Axis(fig_hist[2, 1]; xlabel = "Iteration", ylabel = "m_f of the iterate, kg", title = "Final mass")
+ax_χ = Axis(fig_hist[2, 2]; xlabel = "Iteration", ylabel = "χ of the iterate", yscale = log10,
+            title = "Constraint violation")
+for (ir, r) in enumerate(results)
+    isnothing(r.sol) && continue
+    info = r.sol.info
+    its = 1:length(info[:J0])
+    color = Makie.wong_colors()[mod1(ir, 7)]
+    linestyle = startswith(r.name, "SD") ? :solid : :dash
+    scale = haskey(info, :δ_s) ? info[:δ_s] : [Δ[1, 1] for Δ in info[:Δ]]
+    scatterlines!(ax_δ, its, scale, color = color, linestyle = linestyle, markersize = 5, label = r.name)
+    ratio = findall(info[:step_kind] .== :ratio)
+    scatterlines!(ax_ρ, ratio, clamp.(info[:ρ][ratio], -1.5, 1.5), color = color, linestyle = linestyle,
+                  markersize = 5)
+    lines!(ax_m, its, -info[:J0] .* MASS, color = color, linestyle = linestyle)
+    lines!(ax_χ, its, max.(info[:χ], 1e-16), color = color, linestyle = linestyle)
+end
+hlines!(ax_ρ, collect(PAPER_SCVX.rhos), color = :gray, linestyle = :dot)
+hlines!(ax_m, [2719.34], color = :gray, linestyle = :dot)
+ylims!(ax_ρ, -1.6, 1.6)
+ylims!(ax_m, 2000, 2800)
+Legend(fig_hist[1:2, 3], ax_δ)
+save(joinpath(plots_dir, "dionysus_sdtr_history.png"), fig_hist; px_per_unit = 2)
+
+
+# -------------------- radii per node and element (Fig. 13) -------------------- #
+"""State-dependent radii of the last subproblem, per element, on the XY projection of the nodes"""
+function plot_radii(r)
+    fig = Figure(size = (1400, 700))
+    Δ = r.sol.info[:Δ][end]
+    rv = positions(r.sol.x)
+    for (j, label) in enumerate(("p", "f", "g", "h", "k", "L", "m"))
+        ax = Axis(fig[(j - 1) ÷ 4 + 1, 2 * mod1(j, 4) - 1]; aspect = DataAspect(), xlabel = "X, AU",
+                  ylabel = "Y, AU", title = "Trust region in $label")
+        lines!(ax, rv[1, :], rv[2, :], color = :gray80)
+        sc = scatter!(ax, rv[1, :], rv[2, :], color = Δ[j, :], colormap = :viridis, markersize = 7)
+        Colorbar(fig[(j - 1) ÷ 4 + 1, 2 * mod1(j, 4)], sc)
+    end
+    Label(fig[0, :], "$(r.name), N = $(r.N): radii δ_s·shape of the last subproblem", fontsize = 16)
+    return fig
+end
+save(joinpath(plots_dir, "dionysus_sdtr_radii.png"), plot_radii(result_by_name["SD-x"]); px_per_unit = 2)
+println("Saved plots to ", plots_dir)
