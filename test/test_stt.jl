@@ -201,8 +201,8 @@ function test_stt_time_dependent_nu0_threads()
                       SCPLib.dynamics_input(phys, controls[1]))
     prob_func = (prob, i, repeat) -> remake(prob, p = SCPLib.dynamics_input(phys, controls[i]))
     ens = EnsembleProblem(base, prob_func = prob_func)
-    sols_serial = solve(ens, Vern7(), EnsembleSerial(); trajectories = length(controls), ode_kwargs...)
-    sols_thread = solve(ens, Vern7(), EnsembleThreads(); trajectories = length(controls), ode_kwargs...)
+    sols_serial = solve(ens, Vern7(), SciMLBase.EnsembleSerial(); trajectories = length(controls), ode_kwargs...)
+    sols_thread = solve(ens, Vern7(), SciMLBase.EnsembleThreads(); trajectories = length(controls), ode_kwargs...)
     @test all(sols_serial[i].u[end] == sols_thread[i].u[end] for i in eachindex(controls))
 end
 

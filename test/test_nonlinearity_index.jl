@@ -157,7 +157,7 @@ function test_nonlinearity_index_pendulum()
 
     # threaded ensemble gives the same ν
     prob_thr = nli_problem(eom_nli_pendulum!, x_ref, u_ref, times; u_bias = u_bias,
-                           ode_ensemble_method = EnsembleThreads())
+                           ode_ensemble_method = SciMLBase.EnsembleThreads())
     @test SCPLib.set_nonlinearity_index!(prob_thr, x_ref, u_ref) ≈ ν rtol = 1e-12
 
     # STT tolerances default to max(ode tolerance, 1e-8), and a user eom_stt! is used as given
