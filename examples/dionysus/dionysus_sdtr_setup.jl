@@ -132,7 +132,7 @@ function make_problem(N::Int, x_ref, u_ref)
     prob = SCPLib.ContinuousProblem(
         Clarabel.Optimizer, eom_mee!, params, (x, u) -> -x[7, end],
         node_times(N), copy(x_ref), copy(u_ref);
-        ode_method = Vern7(), ode_ensemble_method = EnsembleThreads(),
+        ode_method = Vern7(), ode_ensemble_method = SciMLBase.EnsembleThreads(),
     )
     set_silent(prob.model)
     x, u = prob.model[:x], prob.model[:u]

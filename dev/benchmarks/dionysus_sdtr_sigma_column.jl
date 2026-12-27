@@ -25,7 +25,7 @@ end
 u_σ = [u; fill(tof, 1, N - 1)]
 prob_σ = SCPLib.ContinuousProblem(Clarabel.Optimizer, eom_sigma!, params, (x, u) -> -x[7, end],
                                   LinRange(0.0, 1.0, N), copy(x), copy(u_σ);
-                                  ode_method = Vern7(), ode_ensemble_method = EnsembleThreads())
+                                  ode_method = Vern7(), ode_ensemble_method = SciMLBase.EnsembleThreads())
 νσ_all = SCPLib.set_nonlinearity_index!(prob_σ, x, u_σ)
 ν_sigma = νσ_all[1:nx, :]
 
