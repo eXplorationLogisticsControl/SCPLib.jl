@@ -199,11 +199,15 @@ function test_stt_time_dependent_nu0_threads()
     controls = [[0.1i, 1.0 + 0.05i, 0.5] for i in 1:16]
     base = ODEProblem(eom_stt!, SCPLib.init_continuous_stt_state(x0, nx, nu), (0.0, 0.8),
                       SCPLib.dynamics_input(phys, controls[1]))
-    prob_func = (prob, i, repeat) -> remake(prob, p = SCPLib.dynamics_input(phys, controls[i]))
+    prob_func = (prob, ctx_or_i, repeat = nothing) ->
+        remake(prob, p = SCPLib.dynamics_input(phys, controls[SCPLib.ensemble_sim_id(ctx_or_i)]))
     ens = EnsembleProblem(base, prob_func = prob_func)
     sols_serial = solve(ens, Vern7(), SciMLBase.EnsembleSerial(); trajectories = length(controls), ode_kwargs...)
     sols_thread = solve(ens, Vern7(), SciMLBase.EnsembleThreads(); trajectories = length(controls), ode_kwargs...)
-    @test all(sols_serial[i].u[end] == sols_thread[i].u[end] for i in eachindex(controls))
+    trajs_serial = SCPLib.ensemble_trajectories(sols_serial)
+    trajs_thread = SCPLib.ensemble_trajectories(sols_thread)
+    @test length(trajs_serial) == length(trajs_thread) == length(controls)
+    @test all(trajs_serial[i].u[end] == trajs_thread[i].u[end] for i in eachindex(controls))
 end
 
 
