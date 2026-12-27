@@ -9,8 +9,19 @@
 # - initial guess from the paper's Algorithm 2 (coasting arcs on orbits spaced between the two);
 # - SCvx with the paper's settings (Table 1) and its step-size stopping rule.
 #
-# Needs `SCPLib`, `Clarabel`, `JuMP`, `LinearAlgebra`, `OrdinaryDiffEq` and AstrodynamicsCore's
-# `Planet, eph, kep2rv, ma2ta, mee2rv, rv2mee` loaded by the including script.
+# Loads what it needs, so it also runs on its own (as `examples/runexamples.jl` does with every
+# script); it only defines constants and functions. SCPLib is included unless already loaded.
+
+using Clarabel
+using JuMP
+using LinearAlgebra
+using OrdinaryDiffEq
+using Printf
+import AstrodynamicsCore: Planet, eph, kep2rv, ma2ta, mee2rv, rv2mee
+
+if !@isdefined SCPLib
+    include(joinpath(@__DIR__, "../../src/SCPLib.jl"))
+end
 
 # -------------------- constants (Table 4) -------------------- #
 const MU_SUN = 132712440018.0     # km^3/s^2
