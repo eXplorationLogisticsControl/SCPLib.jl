@@ -49,6 +49,14 @@ function test_get_trajectory_continuous()
         sols_aug, g_aug = SCPLib.get_trajectory_augmented(prob, x_ref, u_ref)
         @test sols_aug isa AbstractVector{<:SciMLBase.ODESolution} && length(sols_aug) == N - 1
         @test g_aug ≈ g atol = 1e-10
+
+        # the second-order (STT) propagation behind the state-dependent trust region
+        sols_stt = SCPLib.get_trajectory_stt(prob, x_ref, u_ref)
+        @test sols_stt isa AbstractVector{<:SciMLBase.ODESolution} && length(sols_stt) == N - 1
+        for k in 1:N-1
+            xf, _, _ = SCPLib.unpack_continuous_stt_state(sols_stt[k].u[end], 1, 1)
+            @test xf ≈ x_ref[:, k] + dt * u_ref[:, k] atol = 1e-10
+        end
     end
 end
 

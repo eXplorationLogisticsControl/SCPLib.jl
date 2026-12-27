@@ -885,3 +885,34 @@ Figs. 11 and 13 style plots copied to `docs/src/assets/dionysus_sdtr_*.png`, the
 and sweep findings), a caveat "Controls that enter linearly" (the SD-xu breakdown), and a pointer
 from `docs/src/examples/example_dionysus.md` (whose problem uses the ephemeris target, not Table 4).
 `dev/handoff.md` was removed from the branch history (it was never pushed).
+
+### OrdinaryDiffEq 7 / SciMLBase 3 (2026-12-27)
+
+CI on PR resolved OrdinaryDiffEq 7 (compat `"^6.0.0, 7"`) and failed with `UndefVarError:
+EnsembleSerial`. Reproduced locally by moving the root env to OrdinaryDiffEq 7.8.4 / SciMLBase 3.63.8.
+Three v7 changes were involved: (a) OrdinaryDiffEq no longer re-exports the SciMLBase ensemble
+algorithms (`SciMLBase.EnsembleThreads()` works on v6 and v7, since `using OrdinaryDiffEq` brings
+`SciMLBase` into scope); (b) `prob_func(prob, ctx)` replaces `prob_func(prob, i, repeat)`
+(`ensemble_sim_id` already handled it in `src/`); (c) indexing/iterating an `EnsembleSolution`
+yields scalars, not trajectories. Fixes: qualified the names in tests and examples; the new STT test
+uses `ensemble_sim_id` / `ensemble_trajectories`; user decision: `get_trajectory`,
+`get_trajectory_augmented` and `get_trajectory_stt` (continuous, impulsive, mixed) return
+`ensemble_trajectories(sols)`, a `Vector` of `ODESolution`s, so the ~140 `sols[k]` / `for sol in
+sols` call sites in examples and docs work on v7; new `test/test_get_trajectory_return.jl` (fails on
+the previous `src` under v7). The `examples/` and `examples_astrodynamics/` environments cannot move
+to v7 as they are (stale `SparseDiffTools` / `BlockBandedMatrices` deps); the Dionysus scripts were
+checked in a minimal v7 env.
+
+Adversarial review (fresh agent, code only): nothing must-fix. Dispositions:
+- Should-fix, breaking change to the exported `get_trajectory` (an `EnsembleSolution`'s `.u`,
+  `.converged`, plot recipe are gone; no repo call site used them): flagged to the user for the
+  version number (0.2.1 vs 0.3.0); not changed here.
+- Cache setters rejected untyped vectors (`sols = []` from a custom hook; pre-existing): fixed,
+  annotations widened to `AbstractVector`.
+- `get_trajectory_stt` had no direct return-type test: added.
+- `get_trajectory` docstring wording (defects are multiple-shooting whatever `shooting_method`;
+  impulse applied at segment start): fixed.
+- CI runs single-threaded, so the `EnsembleThreads` half of the new test runs serially there: noted,
+  no change (closed-form checks, not flaky).
+- Stale unqualified `EnsembleThreads()` in the tracked `docs/examples/example_dionysus.html`: an old
+  stray rendered page not used by `make.jl`; left as is.

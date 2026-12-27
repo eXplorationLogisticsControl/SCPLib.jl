@@ -80,12 +80,14 @@ end
 """
     get_trajectory(prob, x_ref, u_ref) -> (sols, g_dynamics)
 
-Propagate `prob.eom!` over every shooting segment from the nodes `x_ref` with the controls
-`u_ref` (plus `prob.u_bias`). Returns `sols`, a vector with one `ODESolution` per segment
-(`sols[k]`, `for sol in sols` and `Array(sol)` give segment `k`'s trajectory), and the dynamics
-defects `g_dynamics` (`nx × (N-1)` for multiple shooting, `x_ref[:,k+1]` minus the propagated end
-of segment `k`). Also defined for `ImpulsiveProblem` and `MixedProblem`; use
-`get_trajectory_forwardbackward` for forward-backward shooting.
+Propagate `prob.eom!` over each of the `N-1` segments, segment `k` starting from the node
+`x_ref[:,k]` with the control `u_ref[:,k]` (plus `prob.u_bias`). Returns `sols`, a vector with one
+`ODESolution` per segment (`sols[k]`, `for sol in sols` and `Array(sol)` give segment `k`'s
+trajectory), and the multiple-shooting defects `g_dynamics` (`nx × (N-1)`: `x_ref[:,k+1]` minus the
+propagated end of segment `k`), whatever `prob.shooting_method` is; use
+`get_trajectory_forwardbackward` for the forward-backward defect. Also defined for
+`ImpulsiveProblem` and `MixedProblem`, where the impulse at node `k` is applied at the start of
+segment `k`.
 
 `sols` is a plain vector rather than the `EnsembleSolution` that `solve` returns: from SciMLBase 3
 (OrdinaryDiffEq 7) indexing an `EnsembleSolution` no longer returns trajectories.
