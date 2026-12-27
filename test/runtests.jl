@@ -91,6 +91,10 @@ end
     include("test_fun_get_trajectory_all_algorithms.jl")
 end
 
+@testset "get_trajectory return" begin
+    include("test_get_trajectory_return.jl")
+end
+
 @testset "Linear dynamics" begin
     include("test_linear_dynamics.jl")
 end

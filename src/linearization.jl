@@ -32,7 +32,7 @@ end
 
 
 """Set cache for continuous dynamics"""
-function set_continuous_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{Vector{ODESolution},SciMLBase.EnsembleSolution})
+function set_continuous_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{AbstractVector{<:ODESolution},SciMLBase.AbstractEnsembleSolution})
     nx, N = size(x_ref)
     nu, _ = size(u_ref)
     for (k,sol) in enumerate(ensemble_trajectories(sols))
@@ -45,7 +45,7 @@ end
 
 
 """Set cache for impulsive dynamics"""
-function set_impulsive_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{Vector{ODESolution},SciMLBase.EnsembleSolution}, dfdu::Function)
+function set_impulsive_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{AbstractVector{<:ODESolution},SciMLBase.AbstractEnsembleSolution}, dfdu::Function)
     nx, N = size(x_ref)
     for (k,sol) in enumerate(ensemble_trajectories(sols))
         xf_aug = sol.u[end]
@@ -119,7 +119,7 @@ end
 
 
 """Set cache for continuous dynamics"""
-function set_continuous_dynamics_cache!(lincache::ForwardBackwardCache, x_ref, u_ref, sols::Vector{ODESolution})
+function set_continuous_dynamics_cache!(lincache::ForwardBackwardCache, x_ref, u_ref, sols::AbstractVector{<:ODESolution})
     nx, _ = size(x_ref)
     nu, Nu = size(u_ref)
     Nu_fwd = div(Nu+1, 2)

@@ -76,6 +76,20 @@ function init_continuous_dynamics_xaug(x0::Vector, nx::Int, nu::Int)
 end
 
 
+
+"""
+    get_trajectory(prob, x_ref, u_ref) -> (sols, g_dynamics)
+
+Propagate `prob.eom!` over every shooting segment from the nodes `x_ref` with the controls
+`u_ref` (plus `prob.u_bias`). Returns `sols`, a vector with one `ODESolution` per segment
+(`sols[k]`, `for sol in sols` and `Array(sol)` give segment `k`'s trajectory), and the dynamics
+defects `g_dynamics` (`nx × (N-1)` for multiple shooting, `x_ref[:,k+1]` minus the propagated end
+of segment `k`). Also defined for `ImpulsiveProblem` and `MixedProblem`; use
+`get_trajectory_forwardbackward` for forward-backward shooting.
+
+`sols` is a plain vector rather than the `EnsembleSolution` that `solve` returns: from SciMLBase 3
+(OrdinaryDiffEq 7) indexing an `EnsembleSolution` no longer returns trajectories.
+"""
 function get_trajectory(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint}, u_ref::Union{Matrix,Adjoint})
     g_dynamics = zeros(prob.nx, prob.N-1)
     u_pool = make_u_pool(prob.nu, prob.N - 1)
@@ -105,10 +119,11 @@ function get_trajectory(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint}, u
         abstol = prob.ode_abstol,
         verbose = ode_verbose(),
     )
-    for (k,sol) in enumerate(ensemble_trajectories(sols))
+    trajs = ensemble_trajectories(sols)
+    for (k,sol) in enumerate(trajs)
         g_dynamics[:,k] = x_ref[:,k+1] - sol.u[end][1:prob.nx]
     end
-    return sols, g_dynamics
+    return trajs, g_dynamics
 end
 
 
@@ -147,10 +162,11 @@ function get_trajectory_augmented(prob::ContinuousProblem, x_ref::Union{Matrix,A
         abstol = prob.ode_abstol,
         verbose = ode_verbose(),
     )
-    for (k,sol) in enumerate(ensemble_trajectories(sols))
+    trajs = ensemble_trajectories(sols)
+    for (k,sol) in enumerate(trajs)
         g_dynamics[:,k] = x_ref[:,k+1] - sol.u[end][1:prob.nx]
     end
-    return sols, g_dynamics
+    return trajs, g_dynamics
 end
 
 
@@ -160,8 +176,8 @@ end
 Propagate the second-order (STT) variational equations `prob.eom_stt!` over every shooting
 segment of a multiple-shooting problem, from `x_ref[:,k]` with the segment control
 `u_ref[:,k] + u_bias[:,k]`, at the tolerances `prob.stt_reltol` / `prob.stt_abstol`.
-Builds `prob.eom_stt!` from `prob.eom!` on first use. Returns the ensemble solution; unpack each
-final state with `unpack_continuous_stt_state`.
+Builds `prob.eom_stt!` from `prob.eom!` on first use. Returns a vector with one `ODESolution` per
+segment; unpack each final state with `unpack_continuous_stt_state`.
 """
 function get_trajectory_stt(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint}, u_ref::Union{Matrix,Adjoint})
     @assert prob.shooting_method == :multiple "The STT pass supports multiple shooting only"
@@ -187,7 +203,7 @@ function get_trajectory_stt(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint
         p_placeholder,
     )
     ensemble_prob = EnsembleProblem(base_ode_problem, prob_func = prob_func)
-    return solve(
+    sols = solve(
         ensemble_prob,
         prob.ode_method,
         prob.ode_ensemble_method;
@@ -196,6 +212,7 @@ function get_trajectory_stt(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint
         abstol = prob.stt_abstol,
         verbose = ode_verbose(),
     )
+    return ensemble_trajectories(sols)
 end
 
 
