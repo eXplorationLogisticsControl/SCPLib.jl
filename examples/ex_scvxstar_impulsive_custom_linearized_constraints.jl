@@ -1,7 +1,7 @@
 """Impulsive CR3BP with user-defined set_linearized_constraints!"""
 
 using Clarabel
-using GLMakie
+using CairoMakie
 using JuMP
 using LinearAlgebra
 using OrdinaryDiffEq
@@ -184,6 +184,6 @@ lines!(ax3d, Array(sol_lpof)[1,:], Array(sol_lpof)[2,:], Array(sol_lpof)[3,:], c
 axu = Axis(fig[1,2], xlabel="Time", ylabel="||ΔV||")
 stem!(axu, times, solution.u[4,:], color=:black)
 
+mkpath(joinpath(@__DIR__, "plots"))
 save(joinpath(@__DIR__, "plots/cr3bp_traj_scvxstar_impulsive_custom_linearized_constraints.png"), fig; px_per_unit=3)
-display(fig)
 println("Done!")
