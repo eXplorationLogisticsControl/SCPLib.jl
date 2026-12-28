@@ -141,6 +141,29 @@ function test_set_optimal_start_values()
 end
 
 
+function test_set_optimal_start_values_unsupported()
+    # Clarabel accepts no primal or dual start values: they are skipped (with a one-time
+    # warning, silenced here) instead of throwing MOI.UnsupportedAttribute at optimize!
+    model = Model(Clarabel.Optimizer)
+    set_silent(model)
+    @variable(model, x[1:3])
+    @constraint(model, constraint_soc, x in SecondOrderCone())
+    @constraint(model, constraint_sum, x[1] == 1.0)
+    @objective(model, Min, x[1])
+
+    variable_primal = Dict(x[i] => 1.0 for i in 1:3)
+    constraint_solution = Dict(constraint_soc => ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+                               constraint_sum => (1.0, 1.0))
+    Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        SCPLib.set_optimal_start_values(variable_primal, constraint_solution)
+    end
+    @test all(isnothing(start_value(x[i])) for i in 1:3)
+    @test isnothing(dual_start_value(constraint_soc))
+    optimize!(model)
+    @test is_solved_and_feasible(model)
+end
+
+
 function test_get_constraint_solutions_unsolved(;verbosity::Int = 0)
     # querying an unsolved model throws internally and is skipped with a log message
     model = Model(Clarabel.Optimizer)
@@ -164,4 +187,5 @@ test_message_accept_step()
 test_delete_noncvx_referencs(verbosity = verbosity)
 test_get_solutions(verbosity = verbosity)
 test_set_optimal_start_values()
+test_set_optimal_start_values_unsupported()
 test_get_constraint_solutions_unsolved(verbosity = verbosity)

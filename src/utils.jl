@@ -186,18 +186,43 @@ Set optimal start values to JuMP model
 
 Entries whose variable or constraint has since been deleted are skipped: re-linearizing
 deletes the linearized and trust-region constraints that were stored at the accepted step.
+Start values the solver does not accept (e.g. Clarabel takes no primal or dual starts) are
+skipped with a one-time warning, since a warm start is only a hint.
 """
 function set_optimal_start_values(variable_primal::Dict, constraint_solution::Dict)
     for (x, primal_start) in variable_primal
-        is_valid(owner_model(x), x) || continue
-        set_start_value(x, primal_start)
+        model = owner_model(x)
+        is_valid(model, x) || continue
+        if supports_start(model, MOI.VariablePrimalStart(), MOI.VariableIndex)
+            set_start_value(x, primal_start)
+        else
+            warn_unsupported_start(model, "primal")
+        end
     end
     for (ci, (primal_start, dual_start)) in constraint_solution
-        is_valid(owner_model(ci), ci) || continue
-        set_start_value(ci, primal_start)
-        set_dual_start_value(ci, dual_start)
+        model = owner_model(ci)
+        is_valid(model, ci) || continue
+        T = typeof(index(ci))
+        if supports_start(model, MOI.ConstraintPrimalStart(), T)
+            set_start_value(ci, primal_start)
+        end
+        if supports_start(model, MOI.ConstraintDualStart(), T)
+            set_dual_start_value(ci, dual_start)
+        else
+            warn_unsupported_start(model, "dual")
+        end
     end
     return
+end
+
+
+"""Whether the solver behind `model` accepts the start-value attribute `attr` for index type `T`"""
+supports_start(model::JuMP.AbstractModel, attr, T::Type) = MOI.supports(backend(model), attr, T)
+
+
+function warn_unsupported_start(model::JuMP.AbstractModel, kind::String)
+    @warn "The solver $(solver_name(model)) does not accept $kind start values; " *
+          "warmstart_$kind is ignored." maxlog = 1
 end
 
 """Three-character step-acceptance message for the iteration log"""
