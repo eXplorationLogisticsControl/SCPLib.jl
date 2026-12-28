@@ -159,6 +159,7 @@ end
 
 # propagate solution
 println("Propagating & plotting solution...")
+ucolor_tol = 1e-2                                 # throttle above which an arc is drawn as thrusting
 mkpath(joinpath(@__DIR__, "img_demo_dionysus"))   # frames for the animation (git-ignored)
 @showprogress for (j_sol, (_x,_u)) in enumerate(zip(xs_iter, us_iter))
     title_str = "Iteration $(@sprintf("%3d", j_sol)): J = $(@sprintf("%1.6e", solution.info[:J0][j_sol])), χ = $(@sprintf("%1.6e", solution.info[:χ][j_sol]))"
