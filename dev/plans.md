@@ -916,3 +916,24 @@ Adversarial review (fresh agent, code only): nothing must-fix. Dispositions:
   no change (closed-form checks, not flaky).
 - Stale unqualified `EnsembleThreads()` in the tracked `docs/examples/example_dionysus.html`: an old
   stray rendered page not used by `make.jl`; left as is.
+
+### v0.3.0 and the examples that failed on main (2026-12-28)
+
+User decisions: bump to 0.3.0 and document the `get_trajectory` change explicitly (`NEWS.md`, and a
+`!!! compat` note in the docstring); keep `examples/` on OrdinaryDiffEq 6 for now; fix the examples
+that already failed on main. Fixes: `set_optimal_start_values` skips start values the solver does
+not accept (Clarabel takes none; `ex_scvxstar_warmstart_socp.jl` threw
+`UnsupportedAttribute{VariablePrimalStart}`); the two custom-linearized-constraint examples use
+CairoMakie and create `plots/`; `demo_cr3bp.jl` / `demo_dionysus.jl` create their frame folders;
+`demo_dionysus.jl` uses `g_noncvx(lincache, x, u)` and defines `ucolor_tol`. All five now run.
+
+Adversarial review (fresh agent): nothing must-fix. Dispositions:
+- One `@warn … maxlog = 1` line served both kinds, so the dual warning never showed after the primal
+  one: fixed, one call site per kind.
+- The new test never attached the optimizer, so it did not exercise the real failure (the old code
+  throws in `set_start_value` once the model is attached, not at `optimize!`): fixed, the model is
+  solved first; added an SCS test that start values are still set (no existing test covered it:
+  `test_scvxstar_warmstart` never accepts a step).
+- NEWS listed `get_trajectory_stt` as breaking although it is new: fixed.
+- Dual warning wording overstated what was skipped: reworded ("(some) … are skipped").
+- `examples/plots/` neither tracked nor ignored: git-ignored.

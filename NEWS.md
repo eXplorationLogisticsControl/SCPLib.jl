@@ -4,9 +4,9 @@
 
 ### Breaking
 
-- **`get_trajectory` returns a `Vector` of `ODESolution`s.** `get_trajectory`,
-  `get_trajectory_augmented` and `get_trajectory_stt` (for `ContinuousProblem`, `ImpulsiveProblem`
-  and `MixedProblem`) used to return the `EnsembleSolution` from `solve`. They now return a plain
+- **`get_trajectory` returns a `Vector` of `ODESolution`s.** `get_trajectory` and
+  `get_trajectory_augmented` (for `ContinuousProblem`, `ImpulsiveProblem` and `MixedProblem`) used
+  to return the `EnsembleSolution` from `solve`. They now return a plain
   vector with one `ODESolution` per segment, as the forward-backward variants already did.
   Indexing (`sols[k]`), iteration (`for sol in sols`) and `Array(sol)` work as before. Code that
   used `EnsembleSolution`-specific API on the result, such as `sols.u`, `sols.converged` or the
@@ -23,7 +23,8 @@
   (`solution.info[:converged_by] = :step`).
 - `solution.info` records the ratio-test quantities of every iteration: `:ρ`, `:ΔL` and
   `:step_kind`.
-- Second-order state-transition tensor utilities (`get_trajectory_stt`, `set_nonlinearity_index!`).
+- Second-order state-transition tensor utilities (`SCPLib.get_trajectory_stt`, which also returns a
+  `Vector` of `ODESolution`s, and `set_nonlinearity_index!`).
 - Earth–Dionysus (paper §4.2) and CR3BP examples for the state-dependent trust region.
 - `CITATION.cff`.
 

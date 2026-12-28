@@ -4,6 +4,7 @@ using Clarabel
 using JuMP
 using LinearAlgebra
 using OrdinaryDiffEq
+using SCS
 using Test
 
 if !@isdefined SCPLib
@@ -141,19 +142,26 @@ function test_set_optimal_start_values()
 end
 
 
-function test_set_optimal_start_values_unsupported()
-    # Clarabel accepts no primal or dual start values: they are skipped (with a one-time
-    # warning, silenced here) instead of throwing MOI.UnsupportedAttribute at optimize!
-    model = Model(Clarabel.Optimizer)
+"""Small SOCP, solved once so that the optimizer is attached (as at a warm-started iteration)"""
+function make_start_value_model(optimizer)
+    model = Model(optimizer)
     set_silent(model)
     @variable(model, x[1:3])
     @constraint(model, constraint_soc, x in SecondOrderCone())
     @constraint(model, constraint_sum, x[1] == 1.0)
-    @objective(model, Min, x[1])
+    @objective(model, Min, x[1] + x[2])
+    optimize!(model)
+    variable_primal = Dict(x[i] => value(x[i]) for i in 1:3)
+    constraint_solution = Dict(c => (value(c), dual(c)) for c in (constraint_soc, constraint_sum))
+    return model, x, constraint_soc, variable_primal, constraint_solution
+end
 
-    variable_primal = Dict(x[i] => 1.0 for i in 1:3)
-    constraint_solution = Dict(constraint_soc => ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
-                               constraint_sum => (1.0, 1.0))
+
+function test_set_optimal_start_values_unsupported()
+    # Clarabel accepts no primal or dual start values: on an attached model, setting them threw
+    # MOI.UnsupportedAttribute; they are now skipped (with a one-time warning, silenced here)
+    model, x, constraint_soc, variable_primal, constraint_solution =
+        make_start_value_model(Clarabel.Optimizer)
     Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
         SCPLib.set_optimal_start_values(variable_primal, constraint_solution)
     end
@@ -161,6 +169,17 @@ function test_set_optimal_start_values_unsupported()
     @test isnothing(dual_start_value(constraint_soc))
     optimize!(model)
     @test is_solved_and_feasible(model)
+end
+
+
+function test_set_optimal_start_values_supported()
+    # SCS accepts primal and dual start values: they must still be set
+    model, x, constraint_soc, variable_primal, constraint_solution =
+        make_start_value_model(SCS.Optimizer)
+    SCPLib.set_optimal_start_values(variable_primal, constraint_solution)
+    @test all(start_value(x[i]) == variable_primal[x[i]] for i in 1:3)
+    @test start_value(constraint_soc) == constraint_solution[constraint_soc][1]
+    @test dual_start_value(constraint_soc) == constraint_solution[constraint_soc][2]
 end
 
 
@@ -188,4 +207,5 @@ test_delete_noncvx_referencs(verbosity = verbosity)
 test_get_solutions(verbosity = verbosity)
 test_set_optimal_start_values()
 test_set_optimal_start_values_unsupported()
+test_set_optimal_start_values_supported()
 test_get_constraint_solutions_unsolved(verbosity = verbosity)

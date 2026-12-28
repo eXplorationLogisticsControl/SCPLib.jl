@@ -187,7 +187,7 @@ Set optimal start values to JuMP model
 Entries whose variable or constraint has since been deleted are skipped: re-linearizing
 deletes the linearized and trust-region constraints that were stored at the accepted step.
 Start values the solver does not accept (e.g. Clarabel takes no primal or dual starts) are
-skipped with a one-time warning, since a warm start is only a hint.
+skipped with a one-time warning per kind (primal, dual), since a warm start is only a hint.
 """
 function set_optimal_start_values(variable_primal::Dict, constraint_solution::Dict)
     for (x, primal_start) in variable_primal
@@ -221,8 +221,14 @@ supports_start(model::JuMP.AbstractModel, attr, T::Type) = MOI.supports(backend(
 
 
 function warn_unsupported_start(model::JuMP.AbstractModel, kind::String)
-    @warn "The solver $(solver_name(model)) does not accept $kind start values; " *
-          "warmstart_$kind is ignored." maxlog = 1
+    # one `@warn` per kind: `maxlog` counts per call site
+    if kind == "primal"
+        @warn "The solver $(solver_name(model)) does not accept (some) primal start values; " *
+              "they are skipped." maxlog = 1
+    else
+        @warn "The solver $(solver_name(model)) does not accept (some) dual start values; " *
+              "they are skipped." maxlog = 1
+    end
 end
 
 """Three-character step-acceptance message for the iteration log"""
