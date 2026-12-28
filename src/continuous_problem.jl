@@ -89,8 +89,10 @@ propagated end of segment `k`), whatever `prob.shooting_method` is; use
 `ImpulsiveProblem` and `MixedProblem`, where the impulse at node `k` is applied at the start of
 segment `k`.
 
-`sols` is a plain vector rather than the `EnsembleSolution` that `solve` returns: from SciMLBase 3
-(OrdinaryDiffEq 7) indexing an `EnsembleSolution` no longer returns trajectories.
+!!! compat "SCPLib 0.3"
+    Before v0.3.0, `sols` was the `EnsembleSolution` returned by `solve`. It is now a plain vector,
+    because from SciMLBase 3 (OrdinaryDiffEq 7) indexing an `EnsembleSolution` no longer returns
+    trajectories. Indexing, iteration and `Array(sol)` work as before; replace `sols.u` by `sols`.
 """
 function get_trajectory(prob::ContinuousProblem, x_ref::Union{Matrix,Adjoint}, u_ref::Union{Matrix,Adjoint})
     g_dynamics = zeros(prob.nx, prob.N-1)
