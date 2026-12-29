@@ -32,7 +32,7 @@ The following parts are identical to SCvx* and are described on the [SCvx*](scvx
   unresolved and rejected steps, with the same thresholds `tol_ΔL` and `tol_ΔL_null`;
 - the [trust-region tests](@ref scp-tr-limiting), including the dual test (`tol_tr_dual`);
 - the [termination tests](@ref scp-termination), including `solution.info[:converged_by]` and
-  the opt-in `small_step_convergence`.
+  the opt-in `small_step_convergence` and step-size test (`tol_step`, `tol_step_u`).
 
 ## Differences from SCvx*
 

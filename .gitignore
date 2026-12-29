@@ -38,3 +38,6 @@ JuliaLocalPreferences.toml
 
 # animation temp images
 examples_astrodynamics/img_*
+
+# plots written by the examples at the top of examples/
+examples/plots/

@@ -95,10 +95,11 @@ function get_trajectory(prob::ImpulsiveProblem, x_ref, u_ref)
         abstol = prob.ode_abstol,
         verbose = ode_verbose(),
     )
-    for (k,sol) in enumerate(ensemble_trajectories(sols))
+    trajs = ensemble_trajectories(sols)
+    for (k,sol) in enumerate(trajs)
         g_dynamics[:,k] = x_ref[:,k+1] - sol.u[end][1:prob.nx]
     end
-    return sols, g_dynamics
+    return trajs, g_dynamics
 end
 
 
@@ -137,10 +138,11 @@ function get_trajectory_augmented(prob::ImpulsiveProblem, x_ref, u_ref)
         abstol = prob.ode_abstol,
         verbose = ode_verbose(),
     )
-    for (k,sol) in enumerate(ensemble_trajectories(sols))
+    trajs = ensemble_trajectories(sols)
+    for (k,sol) in enumerate(trajs)
         g_dynamics[:,k] = x_ref[:,k+1] - sol.u[end][1:prob.nx]
     end
-    return sols, g_dynamics
+    return trajs, g_dynamics
 end
 
 

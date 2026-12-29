@@ -7,7 +7,8 @@ SCvx algorithm
 # Arguments
 - `nx::Int`: number of states
 - `N::Int`: number of time steps
-- `Δ0`: initial (state) trust-region size
+- `Δ0`: initial (state) trust-region size (default `0.05`; the initial `δ_s`, default `1.0`, in
+  state-dependent mode)
 - `w::Float64`: exact (l1) penalty weight
 - `rhos::Tuple{Real,Real,Real}`: trust-region acceptance thresholds
 - `alphas::Tuple{Real,Real}`: trust-region size update factors
@@ -16,6 +17,8 @@ SCvx algorithm
   at construction, otherwise it is built from the problem at the first solve)
 - `Δ0_u`: initial control trust-region size (used if `use_trustregion_control = true`)
 - `use_trustregion_control::Bool`: whether to also impose a trust-region on the controls `u`
+- `trust_region_type`, `δ_bounds`, `tr_shape_bounds`, `tr_u_rows`: as for `SCvxStar` (see its
+  docstring for the state-dependent trust region)
 
 !!! note "Trust-region on the controls"
     By default (`use_trustregion_control = false`) the trust-region only bounds the states `x`.
@@ -36,31 +39,38 @@ mutable struct SCvx <: TrustRegionAlgorithm
     Δ_bounds::Tuple{Float64,Float64}
     use_trustregion_control::Bool
     Δ0_u::Union{Float64,Vector{Float64},Matrix{Float64}}
+    δ_bounds::Tuple{Float64,Float64}
+    tr_shape_bounds::Tuple{Float64,Float64}
+    tr_u_rows::Union{Nothing,Vector{Int}}
 
     function SCvx(
         nx::Int,
         N::Int;
-        Δ0::Union{Float64,Vector{Float64},Matrix{Float64}} = 0.05,
+        Δ0::Union{Nothing,Float64,Vector{Float64},Matrix{Float64}} = nothing,
         w::Float64 = 1e3,
         rhos::Tuple{Real,Real,Real} = (0.0, 0.25, 0.7),
         alphas::Tuple{Real,Real} = (2.0, 3.0),
         Δ_bounds::Tuple{Float64,Float64} = (1e-6, 1e4),
         nu::Union{Nothing,Int} = nothing,
-        Δ0_u::Union{Float64,Vector{Float64},Matrix{Float64}} = 0.1,
+        Δ0_u::Union{Nothing,Float64,Vector{Float64},Matrix{Float64}} = nothing,
         use_trustregion_control::Bool = false,
+        trust_region_type::Symbol = :uniform,
+        δ_bounds::Union{Nothing,Tuple{Float64,Float64}} = nothing,
+        tr_shape_bounds::Tuple{Float64,Float64} = (1e-3, 1e3),
+        tr_u_rows::Union{Nothing,Vector{Int}} = nothing,
     )
-        tr = TrustRegions(nx, N, Δ0)
-        # if `nu` is not provided, the control trust-region is built at the first solve
-        tr_u = use_trustregion_control && !isnothing(nu) ? TrustRegions(nu, N, Δ0_u) : nothing
+        # the control trust-region is built at the first solve if `nu` is not given
+        tr, tr_u, Δ0_u, δ_bounds = build_trust_regions(nx, N, nu, Δ0, Δ0_u, use_trustregion_control,
+                                                       trust_region_type, Δ_bounds, δ_bounds, tr_shape_bounds, tr_u_rows)
 
-        new(tr, tr_u, w, rhos, alphas, Δ_bounds, use_trustregion_control, Δ0_u)
+        new(tr, tr_u, w, rhos, alphas, Δ_bounds, use_trustregion_control, Δ0_u, δ_bounds, tr_shape_bounds, tr_u_rows)
     end
 end
 
 
 function Base.show(io::IO, algo::SCvx)
     println(io, "SCvx algorithm")
-    @printf("   Trust-region size Δ                                : %1.2e\n", algo.tr.Δ[1,1])
+    print_trust_region_settings(algo)
     @printf("   Penalty weight w                                   : %1.2e\n", algo.w)
     @printf("   Trust-region size bounds (Δ_min, Δ_max)            : %1.2e, %1.2e\n", algo.Δ_bounds[1], algo.Δ_bounds[2])
     @printf("   Use trust-region control for control variables     : %s\n", algo.use_trustregion_control ? "Yes" : "No")
@@ -170,6 +180,9 @@ mutable struct SCvxSolution <: SCPSolution
             :χ => Float64[],
             :Δ => Matrix{Float64}[],
             :accept => Bool[],
+            :ρ => Float64[],
+            :ΔL => Float64[],
+            :step_kind => Symbol[],
             :cpu_times => Dict(
                 :time_subproblem => Float64[],
                 :time_update_reference => Float64[],
@@ -197,6 +210,9 @@ Solve non-convex OCP with SCvx algorithm
 
 # Keyword arguments
 - `callback::Union{Nothing,Function}`: called each iteration as `callback(algo, solution, iteration, J0, χ)`
+- `store_iterates::Bool`: whether to store iterates; per iteration, `solution.info` then holds the
+  recorded iterate (`:J0`, `:ΔJ`, `:χ`, `:Δ`, `:accept`) and the candidate's ratio-test data
+  (`:ρ`, `:ΔL`, `:step_kind`; `:ρ` is a ratio-test value only for `:ratio` steps, `NaN` if `ΔL = 0`)
 - `tol_ΔL::Float64`: relative tolerance on the predicted reduction; `|ΔL| ≤ ε` with
   `ε = min(tol_ΔL * max(1,|J_ref|), tol_opt)` is treated as zero (no model decrease); a
   negative `tol_opt` leaves `ε` uncapped and disables the stationarity-based exits
@@ -207,13 +223,27 @@ Solve non-convex OCP with SCvx algorithm
   certifying the reference as stationary
 - `tol_tr_dual::Float64`: tolerance of the dual test on the trust-region (default `tol_opt`). A step
   on the trust-region boundary still counts as not bounded by it when the trust-region multipliers
-  bound the extra model decrease available up to `Δ_bounds[2]` by `tol_tr_dual`
+  bound the extra model decrease available up to `Δ_bounds[2]` (state-dependent mode: the per-entry
+  `trust_region_ceiling`) by `tol_tr_dual`
   (see `trust_region_dual_bound`); `tol_tr_dual ≤ 0` keeps the purely geometric test
 - `small_step_convergence::Bool`: also return `:Optimal` on an accepted step that is bounded by the
   trust-region when `|ΔJ| ≤ tol_opt`, `ΔL ≤ tol_opt` and `χ ≤ tol_feas`. This is a small-step
   test, not a stationarity certificate: it also passes when the trust-region has shrunk. Use it
   when the trust-region is deliberately kept small (e.g. a frozen radius on a time-dilation
   control), so it stays active; `solution.info[:converged_by]` is then `:small_step`
+- `tol_step`, `tol_step_u`: step-size stopping test (off by default, `nothing`). Return `:Optimal`
+  on an accepted ratio step with `χ ≤ tol_feas` whose change from the reference is within
+  `max_k |x[i,k] - x_ref[i,k]| ≤ tol_step[i]` for every state `i` and
+  `max_k |u[i,k] - u_ref[i,k]| ≤ tol_step_u[i]` for every control row `i`. Each is `nothing`
+  (that block is not checked), a scalar for all rows, or a vector with one entry per row (`Inf`
+  leaves a row unchecked); the test is on when either is given. This is the stopping rule of
+  Bernardini, Baresi & Armellin (2024), e.g. `tol_step = 1e-3` on the states and
+  `tol_step_u = 1e-2` on a time-dilation row. Like `small_step_convergence` it is not a
+  stationarity certificate: it also passes when the trust-region has become small.
+  If every checked row is `Inf` (or `tol_step_u` is given with `nu = 0`) the test checks nothing and
+  fires on the first accepted feasible ratio step. With forward-backward shooting `x` holds only
+  the two end nodes, so put the check on `tol_step_u`.
+  `solution.info[:converged_by]` is then `:step`
 
 # Step classification and termination
 Steps are classified as in `solve!(::SCvxStar, ...)` (restoration step from a convex-infeasible
@@ -222,7 +252,8 @@ the current iterate, so a rejected candidate is never returned. Termination stat
 - `:Optimal`: an accepted step that is not bounded by the trust-region (see `tol_tr_dual`) has
   `|ΔJ| ≤ tol_opt` and `χ ≤ tol_feas` (`:ratio`); or the reference is a feasible stationary point
   of the subproblem (`:null`); or `J0 ≤ tol_J0` with `χ ≤ tol_feas` (`:tol_J0`); or, with
-  `small_step_convergence = true`, the small-step test passes (`:small_step`). The test that
+  `small_step_convergence = true`, the small-step test passes (`:small_step`); or, with
+  `tol_step` / `tol_step_u`, the step-size test passes (`:step`). The test that
   fired is stored in `solution.info[:converged_by]`
 - `:InfeasibleStationary`: the reference is a stationary point of the penalized problem
   (`ΔL ≈ 0`) but violates the non-convex constraints (Mao et al. 2018); increase `w`
@@ -230,6 +261,10 @@ the current iterate, so a rejected candidate is never returned. Termination stat
   bound, so the subproblem cannot change; the last accepted reference is returned, with status
   `:Feasible` if it satisfies `χ ≤ tol_feas` and `:Stalled` otherwise
 - `:CPFailed`, `:Feasible`, `:MaxIterReached`
+
+# State-dependent trust region
+As for `solve!(::SCvxStar, ...)`: with `trust_region_type = :state_dependent` the shape is
+refreshed on every relinearization, the log shows `δ_s`, and `solution.info[:δ_s]` holds it.
 """
 function solve!(
     algo::SCvx,
@@ -249,13 +284,21 @@ function solve!(
     tol_ΔL_null::Float64 = 1e-3,
     tol_tr_dual::Float64 = tol_opt,
     small_step_convergence::Bool = false,
+    tol_step::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
+    tol_step_u::Union{Nothing,Real,AbstractVector{<:Real}} = nothing,
 )
     @assert prob.shooting_method == :multiple "SCvx supports only shooting_method = :multiple (got :$(prob.shooting_method))"
+    # per-row step tolerances (`nothing`: not checked); validated before anything is changed
+    tol_step_x_rows = step_tolerance_vector(tol_step, prob.nx, "tol_step")
+    tol_step_u_rows = step_tolerance_vector(tol_step_u, prob.nu, "tol_step_u")
+    check_step = !(isnothing(tol_step_x_rows) && isnothing(tol_step_u_rows))
+    # validates the state-dependent mode and sets the nonlinearity-index flag of `prob` (both modes)
+    prepare_trust_region_mode!(algo, prob; verbosity = verbosity)
     ensure_trust_region_control!(algo, prob)
     clamp_trust_region!(algo)
     if algo.use_trustregion_control
         @assert prob.nu == size(algo.tr_u.Δ,1) "Number of control variables mismatch between problem and algorithm"
-    elseif verbosity > 0
+    elseif verbosity > 0 && !state_dependent_trust_region(algo)    # (state-dependent: warned above)
         @warn("SCvx trust-region only bounds the states x; set `use_trustregion_control = true` " *
               "when the dynamics or constraints are nonlinear in u (see `?SCvx`)", maxlog = 1)
     end
@@ -287,19 +330,29 @@ function solve!(
 
     # initialize solution struct
     solution = SCvxSolution(prob, size(u_ref,2))
+    if state_dependent_trust_region(algo)
+        solution.info[:δ_s] = Float64[]     # δ_s of each stored iterate (`info[:Δ]` holds the radii)
+    end
 
     # print initial information
-    header = "\nIter |     J0     |    ΔJ_i    |    ΔL_i    |     χ_i    |    ρ_i    |    r_i    |     w     |  acpt. |"
+    header = iteration_header(algo)
     if verbosity > 0
         println()
         @printf(" Solving OCP with SCvx Algorithm (`・ω・´)\n\n")
         @printf("   Feasibility tolerance tol_feas : % 1.2e\n", tol_feas)
         @printf("   Optimality tolerance tol_opt   : % 1.2e\n", tol_opt)
         @printf("   Objective tolerance tol_J0     : % 1.2e\n", tol_J0)
+        if check_step
+            @printf("   Step tolerance tol_step (x)    :  %s\n", isnothing(tol_step) ? "-" : string(tol_step))
+            @printf("   Step tolerance tol_step_u (u)  :  %s\n", isnothing(tol_step_u) ? "-" : string(tol_step_u))
+        end
         @printf("   Penalty weight w               : % 1.2e\n", algo.w)
         @printf("   Warmstart primal               :  %s\n", warmstart_primal ? "Yes" : "No")
         @printf("   Warmstart dual                 :  %s\n", warmstart_dual ? "Yes" : "No")
         @printf("   Use trust-region on u          :  %s\n", algo.use_trustregion_control ? "Yes" : "No")
+        if state_dependent_trust_region(algo)
+            @printf("   Trust-region type              :  state-dependent (initial δ_s = %1.2e)\n", algo.tr.δ_s)
+        end
         println(header)
     end
 
@@ -318,6 +371,7 @@ function solve!(
                 delete_noncvx_referencs!(prob, nl_references)
             end
             g_dyn_ref, g_ref, h_ref = set_linearized_constraints!(prob, x_ref, u_ref)
+            set_trust_region_shape!(algo, prob)     # state-dependent mode: shape from the new ν (no-op otherwise)
             set_trust_region_constraints!(algo, prob, x_ref, u_ref)   # if ref is updated, we need to update trust region constraints
         
         # only update trust-region constraints
@@ -397,7 +451,7 @@ function solve!(
                 println(header)
             end
             @printf(" %3.0f | % 1.3e | % 1.3e | % 1.3e | % 1.3e | % 1.2e | % 1.2e | % 1.2e |  %s   |\n",
-                    it, J0, ΔJ, ΔL, χ, rho_i, algo.tr.Δ[1,1], algo.w,
+                    it, J0, ΔJ, ΔL, χ, rho_i, trust_region_display_size(algo), algo.w,
                     message_step(step_kind, accept))
         end
 
@@ -421,7 +475,15 @@ function solve!(
             push!(solution.info[:ΔJ], ΔJ_rec)
             push!(solution.info[:χ], χ_rec)
             push!(solution.info[:Δ], algo.tr.Δ)
+            if state_dependent_trust_region(algo)
+                push!(solution.info[:δ_s], algo.tr.δ_s)
+            end
             push!(solution.info[:accept], accept)
+            # raw ratio-test data of the candidate, accepted or not (ΔJ above is 0 when the reference is kept);
+            # step_kind is the one used for the decision (after the ceiling reassignment)
+            push!(solution.info[:ρ], rho_i)
+            push!(solution.info[:ΔL], ΔL)
+            push!(solution.info[:step_kind], step_kind)
             solution.n_iter += 1
         end
 
@@ -437,11 +499,17 @@ function solve!(
         # opt-in small-step test for a step bounded by the trust-region (not a stationarity certificate)
         converged_small = small_step_convergence && step_kind == :ratio && accept && tr_active &&
                           (abs(ΔJ) <= tol_opt) && (ΔL <= tol_opt) && (χ <= tol_feas)
-        if converged_ratio || converged_null || reached_J0 || converged_small
+        # opt-in step-size test (tol_step / tol_step_u) on an accepted step, against the reference
+        # it replaces (x_ref, u_ref are only overwritten below); not a stationarity certificate
+        converged_step  = check_step && step_kind == :ratio && accept && (χ <= tol_feas) &&
+                          step_within_tolerance(_x, x_ref, tol_step_x_rows) &&
+                          step_within_tolerance(_u, u_ref, tol_step_u_rows)
+        if converged_ratio || converged_null || reached_J0 || converged_small || converged_step
             solution.status = :Optimal
             solution.info[:converged_by] = converged_ratio ? :ratio :
                                            converged_null  ? :null  :
-                                           reached_J0      ? :tol_J0 : :small_step
+                                           reached_J0      ? :tol_J0 :
+                                           converged_small ? :small_step : :step
             push!(solution.info[:cpu_times][:time_iter_total], time() - tcpu_start_iter)
             break
         end
@@ -483,7 +551,8 @@ function solve!(
         if collapsed
             solution.status = χ_rec <= tol_feas ? :Feasible : :Stalled
             if verbosity > 0
-                @warn("Exiting as trust-region collapsed to its lower bound Δ_min = $(algo.Δ_bounds[1])")
+                @warn("Exiting as trust-region collapsed to its lower bound " *
+                      (state_dependent_trust_region(algo) ? "(δ_s = $(algo.tr.δ_s))" : "Δ_min = $(algo.Δ_bounds[1])"))
             end
             push!(solution.info[:cpu_times][:time_iter_total], time() - tcpu_start_iter)
             break

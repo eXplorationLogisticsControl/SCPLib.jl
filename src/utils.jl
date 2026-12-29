@@ -186,18 +186,49 @@ Set optimal start values to JuMP model
 
 Entries whose variable or constraint has since been deleted are skipped: re-linearizing
 deletes the linearized and trust-region constraints that were stored at the accepted step.
+Start values the solver does not accept (e.g. Clarabel takes no primal or dual starts) are
+skipped with a one-time warning per kind (primal, dual), since a warm start is only a hint.
 """
 function set_optimal_start_values(variable_primal::Dict, constraint_solution::Dict)
     for (x, primal_start) in variable_primal
-        is_valid(owner_model(x), x) || continue
-        set_start_value(x, primal_start)
+        model = owner_model(x)
+        is_valid(model, x) || continue
+        if supports_start(model, MOI.VariablePrimalStart(), MOI.VariableIndex)
+            set_start_value(x, primal_start)
+        else
+            warn_unsupported_start(model, "primal")
+        end
     end
     for (ci, (primal_start, dual_start)) in constraint_solution
-        is_valid(owner_model(ci), ci) || continue
-        set_start_value(ci, primal_start)
-        set_dual_start_value(ci, dual_start)
+        model = owner_model(ci)
+        is_valid(model, ci) || continue
+        T = typeof(index(ci))
+        if supports_start(model, MOI.ConstraintPrimalStart(), T)
+            set_start_value(ci, primal_start)
+        end
+        if supports_start(model, MOI.ConstraintDualStart(), T)
+            set_dual_start_value(ci, dual_start)
+        else
+            warn_unsupported_start(model, "dual")
+        end
     end
     return
+end
+
+
+"""Whether the solver behind `model` accepts the start-value attribute `attr` for index type `T`"""
+supports_start(model::JuMP.AbstractModel, attr, T::Type) = MOI.supports(backend(model), attr, T)
+
+
+function warn_unsupported_start(model::JuMP.AbstractModel, kind::String)
+    # one `@warn` per kind: `maxlog` counts per call site
+    if kind == "primal"
+        @warn "The solver $(solver_name(model)) does not accept (some) primal start values; " *
+              "they are skipped." maxlog = 1
+    else
+        @warn "The solver $(solver_name(model)) does not accept (some) dual start values; " *
+              "they are skipped." maxlog = 1
+    end
 end
 
 """Three-character step-acceptance message for the iteration log"""
@@ -224,4 +255,48 @@ function constraint_violation(prob::OptimalControlProblem, g_dynamics, g_noncvx,
         χ = max(χ, norm(h_noncvx, Inf))
     end
     return χ
+end
+
+
+"""
+    step_tolerance_vector(tol, n, name) -> Union{Nothing,Vector{Float64}}
+
+Per-row step tolerances from the `tol_step` / `tol_step_u` keyword of `solve!`: `nothing` stays
+`nothing` (rows not checked), a scalar applies to all `n` rows, and a vector gives one tolerance
+per row (`Inf` leaves a row unchecked). Throws an `ArgumentError` on a negative or `NaN`
+tolerance, a `Bool`, or a vector whose length is not `n`.
+"""
+step_tolerance_vector(::Nothing, ::Int, ::AbstractString) = nothing
+
+function step_tolerance_vector(tol::Real, n::Int, name::AbstractString)
+    tol isa Bool && throw(ArgumentError("$name must be a number, not a Bool"))
+    tol >= 0 || throw(ArgumentError("$name must be ≥ 0 (got $tol)"))     # also rejects NaN
+    return fill(Float64(tol), n)
+end
+
+function step_tolerance_vector(tol::AbstractVector{<:Real}, n::Int, name::AbstractString)
+    eltype(tol) <: Bool && throw(ArgumentError("$name entries must be numbers, not Bools"))
+    length(tol) == n || throw(ArgumentError("$name must have one entry per row ($n), got $(length(tol))"))
+    all(t -> t >= 0, tol) || throw(ArgumentError("$name entries must be ≥ 0 (got $tol)"))
+    return Float64.(collect(tol))
+end
+
+
+"""
+    step_within_tolerance(z, z_ref, tol) -> Bool
+
+Whether `max_k |z[i,k] - z_ref[i,k]| ≤ tol[i]` for every row `i` (the step-size test of
+`tol_step` / `tol_step_u`). Entries where `z` or `z_ref` is `NaN` (unused control slots) are
+skipped. `tol === nothing` always passes.
+"""
+step_within_tolerance(z, z_ref, ::Nothing) = true
+
+function step_within_tolerance(z::AbstractMatrix, z_ref::AbstractMatrix, tol::Vector{Float64})
+    @assert size(z) == size(z_ref) && size(z, 1) == length(tol) "step_within_tolerance: size mismatch"
+    for k in axes(z, 2), i in axes(z, 1)
+        d = abs(z[i, k] - z_ref[i, k])
+        isnan(d) && continue
+        d <= tol[i] || return false
+    end
+    return true
 end

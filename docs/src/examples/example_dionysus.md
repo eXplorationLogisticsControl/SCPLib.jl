@@ -14,6 +14,10 @@ A spacecraft flies from a prescribed Earth-departure state to the asteroid under
 
 Note: this example requires [AstrodynamicsCore.jl](https://github.com/eXplorationLogisticsControl/AstrodynamicsCore.jl).
 
+For the paper version of this transfer (Bernardini, Baresi & Armellin 2024, §4.2), solved with
+SCvx and the state-dependent trust region, see the [State-dependent trust region](../advanced/state_dependent_trust_region.md)
+page. It uses the paper's boundary values, which differ from the ephemeris target here.
+
 ## Dynamics
 
 The state is the modified equinoctial elements and the mass normalized by the initial mass,
@@ -218,7 +222,7 @@ prob = SCPLib.ContinuousProblem(
     u_ref;
     ng = ng,
     g_noncvx = g_noncvx,
-    ode_ensemble_method = EnsembleThreads(),
+    ode_ensemble_method = SciMLBase.EnsembleThreads(),
     ode_method = Vern7(),
 )
 set_silent(prob.model)

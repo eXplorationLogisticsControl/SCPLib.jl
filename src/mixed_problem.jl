@@ -128,12 +128,15 @@ function initial_control_matrix(prob::MixedProblem, Nu::Int)
 end
 
 
-function mask_unused_control_trust_region!(::Any, ::OptimalControlProblem)
+"""Mark unused control trust-region slots `NaN`: rows not in `tr_u_rows` (and, for mixed problems, column `N` of the continuous rows)"""
+function mask_unused_control_trust_region!(algo, ::OptimalControlProblem)
+    mask_control_trust_region_rows!(algo)
     return
 end
 
 
 function mask_unused_control_trust_region!(algo, prob::MixedProblem)
+    mask_control_trust_region_rows!(algo)
     if !algo.use_trustregion_control || prob.nuc == 0
         return
     end
@@ -204,10 +207,12 @@ end
 
 function add_control_trust_region!(algo::SCPAlgorithm, prob::MixedProblem, u_ref)
     Nu = size(u_ref, 2)
-    @constraint(prob.model, constraint_trust_region_u_lb[k in 1:Nu, i in _mixed_trust_rows(prob, k)],
-        -(prob.model[:u][i, k] - u_ref[i, k]) <= algo.tr_u.Δ[i, k])
-    @constraint(prob.model, constraint_trust_region_u_ub[k in 1:Nu, i in _mixed_trust_rows(prob, k)],
-        prob.model[:u][i, k] - u_ref[i, k] <= algo.tr_u.Δ[i, k])
+    Δu = algo.tr_u.Δ
+    # NaN radii (rows not in `tr_u_rows`) get no constraint
+    @constraint(prob.model, constraint_trust_region_u_lb[k in 1:Nu, i in _mixed_trust_rows(prob, k); !isnan(Δu[i, k])],
+        -(prob.model[:u][i, k] - u_ref[i, k]) <= Δu[i, k])
+    @constraint(prob.model, constraint_trust_region_u_ub[k in 1:Nu, i in _mixed_trust_rows(prob, k); !isnan(Δu[i, k])],
+        prob.model[:u][i, k] - u_ref[i, k] <= Δu[i, k])
     return
 end
 
@@ -260,10 +265,11 @@ function get_trajectory(prob::MixedProblem, x_ref, u_ref)
         abstol = prob.ode_abstol,
         verbose = ode_verbose(),
     )
-    for (k, sol) in enumerate(ensemble_trajectories(sols))
+    trajs = ensemble_trajectories(sols)
+    for (k, sol) in enumerate(trajs)
         g_dynamics[:, k] = x_ref[:, k+1] - sol.u[end][1:prob.nx]
     end
-    return sols, g_dynamics
+    return trajs, g_dynamics
 end
 
 
@@ -301,10 +307,11 @@ function get_trajectory_augmented(prob::MixedProblem, x_ref, u_ref)
         abstol = prob.ode_abstol,
         verbose = ode_verbose(),
     )
-    for (k, sol) in enumerate(ensemble_trajectories(sols))
+    trajs = ensemble_trajectories(sols)
+    for (k, sol) in enumerate(trajs)
         g_dynamics[:, k] = x_ref[:, k+1] - sol.u[end][1:prob.nx]
     end
-    return sols, g_dynamics
+    return trajs, g_dynamics
 end
 
 

@@ -218,6 +218,9 @@ function solve!(
     warmstart_dual::Bool = false,
 )
     @assert prob.shooting_method == :multiple "ProxLinear supports only shooting_method = :multiple (got :$(prob.shooting_method))"
+    # this algorithm never uses the second-order (STT) pass; clear a flag left by an earlier solve
+    set_nonlinearity_index_flag!(prob, false)
+
     # remove what an earlier `solve!` on this problem added to the model
     reset_solver_model!(prob)
 

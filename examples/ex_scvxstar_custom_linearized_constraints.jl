@@ -1,7 +1,7 @@
 """Continuous CR3BP with user-defined set_linearized_constraints!"""
 
 using Clarabel
-using GLMakie
+using CairoMakie
 using JuMP
 using LinearAlgebra
 using OrdinaryDiffEq
@@ -207,6 +207,6 @@ scatterlines!(ax_J, 1:length(solution.info[:accept]), abs.(solution.info[:ΔJ]),
 ax_Δ = Axis(fig[2,3]; xlabel="Iteration", ylabel="trust region radius", yscale=log10)
 scatterlines!(ax_Δ, 1:length(solution.info[:accept]), [minimum(val) for val in solution.info[:Δ]], color=colors_accept, marker=:circle, markersize=7)
 
+mkpath(joinpath(@__DIR__, "plots"))
 save(joinpath(@__DIR__, "plots/cr3bp_traj_scvxstar_custom_linearized_constraints.png"), fig; px_per_unit=3)
-display(fig)
 println("Done!")

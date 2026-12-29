@@ -140,6 +140,9 @@ function solve!(
     @assert prob.shooting_method == :multiple "FixedTRWSCP supports only shooting_method = :multiple (got :$(prob.shooting_method))"
     tcpu_start = time()
 
+    # this algorithm never uses the second-order (STT) pass; clear a flag left by an earlier solve
+    set_nonlinearity_index_flag!(prob, false)
+
     # remove what an earlier `solve!` on this problem added to the model
     reset_solver_model!(prob)
     nl_references = linearization_references(prob, algo)

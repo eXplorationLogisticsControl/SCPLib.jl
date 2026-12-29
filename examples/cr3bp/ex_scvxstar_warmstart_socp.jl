@@ -132,6 +132,8 @@ set_silent(prob.model)
 algo = SCPLib.SCvxStar(nx, N; w0 = 1e4)
 
 # solve problem
+# Warm-starting needs a solver that accepts start values (e.g. Gurobi, Mosek, SCS); Clarabel accepts
+# none, so with it SCPLib skips them with a one-time warning and the subproblems start cold.
 solution = SCPLib.solve!(algo, prob, x_ref, u_ref; maxiter = 100, warmstart_primal=true, warmstart_dual=false)
 
 # propagate solution

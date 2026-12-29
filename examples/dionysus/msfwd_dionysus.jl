@@ -112,7 +112,7 @@ prob = SCPLib.ContinuousProblem(
     u_ref;
     ng=ng,
     g_noncvx=g_noncvx,
-    ode_ensemble_method=EnsembleThreads(),
+    ode_ensemble_method=SciMLBase.EnsembleThreads(),
     ode_method=Vern7(),
 )
 set_silent(prob.model)

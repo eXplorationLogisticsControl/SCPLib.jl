@@ -1,7 +1,13 @@
 """Handling continuous dynamics"""
 
 
-"""Cache for linearized Jacobians"""
+"""
+Cache for linearized Jacobians.
+
+`ν` holds the nonlinearity index of each decision variable entering each shooting segment
+(`(nx+nu) × (N-1)`, see `nonlinearity_index`). It is `nothing` until `set_nonlinearity_index!`
+first runs (state-dependent trust region only), and it is filled with `NaN` while stale.
+"""
 mutable struct MultipleShootingCache <: AbstractLinearizationCache
     Φ_A::Array{Float64, 3}
     Φ_B::Array{Float64, 3}
@@ -10,6 +16,8 @@ mutable struct MultipleShootingCache <: AbstractLinearizationCache
     ∇g::Array{Float64, 2}
     ∇h::Array{Float64, 2}
 
+    ν::Union{Nothing,Matrix{Float64}}
+
     function MultipleShootingCache(nx::Int, nu::Int, N::Int, Nu::Int, ng::Int, nh::Int, n_u_flat::Int = nu * Nu)
         return new(
             zeros(nx, nx, N-1),
@@ -17,13 +25,14 @@ mutable struct MultipleShootingCache <: AbstractLinearizationCache
             zeros(nx, N-1),
             zeros(ng, nx*N + n_u_flat),
             zeros(nh, nx*N + n_u_flat),
+            nothing,
         )
     end
 end
 
 
 """Set cache for continuous dynamics"""
-function set_continuous_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{Vector{ODESolution},SciMLBase.EnsembleSolution})
+function set_continuous_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{AbstractVector,SciMLBase.AbstractEnsembleSolution})
     nx, N = size(x_ref)
     nu, _ = size(u_ref)
     for (k,sol) in enumerate(ensemble_trajectories(sols))
@@ -36,7 +45,7 @@ end
 
 
 """Set cache for impulsive dynamics"""
-function set_impulsive_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{Vector{ODESolution},SciMLBase.EnsembleSolution}, dfdu::Function)
+function set_impulsive_dynamics_cache!(lincache::MultipleShootingCache, x_ref, u_ref, sols::Union{AbstractVector,SciMLBase.AbstractEnsembleSolution}, dfdu::Function)
     nx, N = size(x_ref)
     for (k,sol) in enumerate(ensemble_trajectories(sols))
         xf_aug = sol.u[end]
@@ -110,7 +119,7 @@ end
 
 
 """Set cache for continuous dynamics"""
-function set_continuous_dynamics_cache!(lincache::ForwardBackwardCache, x_ref, u_ref, sols::Vector{ODESolution})
+function set_continuous_dynamics_cache!(lincache::ForwardBackwardCache, x_ref, u_ref, sols::AbstractVector)
     nx, _ = size(x_ref)
     nu, Nu = size(u_ref)
     Nu_fwd = div(Nu+1, 2)
