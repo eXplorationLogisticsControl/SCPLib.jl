@@ -201,6 +201,34 @@ function test_linear_dynamics_scvxstar()
 end
 
 
+function test_linear_dynamics_state_dependent_no_ode()
+    nx, nu, N = 1, 1, 4
+    times = LinRange(0.0, 1.0, N)
+    x_ref = zeros(nx, N)
+    u_ref = zeros(nu, N - 1)
+    eom!(dx, x, p, t) = error("frozen linear dynamics should not call eom!")
+    eom_aug!(dx, x, p, t) = error("frozen linear dynamics should not call eom_aug!")
+    prob = SCPLib.ContinuousProblem(Clarabel.Optimizer, eom!, nothing, (x, u) -> sum(abs2, u),
+                                    times, x_ref, u_ref; eom_aug! = eom_aug!)
+    set_silent(prob.model)
+    @constraint(prob.model, prob.model[:x][1, 1] == 0.0)
+    @constraint(prob.model, prob.model[:x][1, N] == 1.0)
+
+    dt = times[2] - times[1]
+    Φ_A = ones(nx, nx, N - 1)
+    Φ_B = fill(dt, nx, nu, N - 1)
+    Φ_c = zeros(nx, N - 1)
+    SCPLib.set_linear_dynamics!(prob; Φ_A, Φ_B, Φ_c)
+
+    algo = SCPLib.SCvxStar(nx, N; nu, trust_region_type = :state_dependent,
+                           use_trustregion_control = true, w0 = 1e2)
+    sol = SCPLib.solve!(algo, prob, copy(x_ref), copy(u_ref); maxiter = 5, verbosity = 0)
+    @test sol.status != :CPFailed
+    @test all(iszero, prob.lincache.ν)
+    @test maximum(abs, SCPLib.get_dynamics_defects(prob, sol.x, sol.u)) <= 1e-6
+end
+
+
 function test_linear_dynamics_other_algorithms()
     nx, N = LINDYN_NX, LINDYN_N
     algos = [
@@ -288,6 +316,7 @@ test_linear_dynamics_discretization()
 test_linear_dynamics_impulsive()
 test_linear_dynamics_impulsive_solve()
 test_linear_dynamics_scvxstar()
+test_linear_dynamics_state_dependent_no_ode()
 test_linear_dynamics_other_algorithms()
 test_linear_dynamics_converges()
 test_linear_dynamics_repeated_solve()
