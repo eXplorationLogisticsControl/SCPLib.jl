@@ -48,6 +48,14 @@ function (hook::LinearDynamicsTrajectoryHook)(prob, x, u)
 end
 
 
+function linear_dynamics_stt_eom()
+    return function (dy, y, p, t)
+        fill!(dy, zero(eltype(dy)))
+        return
+    end
+end
+
+
 """
     set_linear_dynamics!(prob; Φ_A = nothing, Φ_B = nothing, Φ_c = nothing, x_ref = nothing, u_ref = nothing)
 
@@ -128,6 +136,10 @@ function set_linear_dynamics!(
 
     prob.set_dynamics_cache! = LinearDynamicsCacheHook(dyn)
     prob.fun_get_trajectory = LinearDynamicsTrajectoryHook(dyn)
+    if prob isa ContinuousProblem
+        # Frozen affine dynamics have zero curvature; keep SD-TR from calling the original ODE.
+        prob.eom_stt! = linear_dynamics_stt_eom()
+    end
     prob.set_dynamics_cache!(prob, zeros(nx, N), zeros(nu, prob.Nu))     # load the matrices into prob.lincache
     return prob
 end
